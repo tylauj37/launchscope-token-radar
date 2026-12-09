@@ -61,6 +61,11 @@ writeFileSync(
       cohort_rate:
         'share of same age-band and category protocols already recording a token in this snapshot, shrunk for thin cells; a cohort rate, not a launch probability',
       verdict_counts: radar.verdict_counts,
+      verdict_rule:
+        'farm if break-even pool share <=1.5% of expected value and <=15% of calibrated low end; thin if <=4% of expected value; skip beyond; both shares printed per row',
+      near_misses: radar.near_misses,
+      coverage_audit:
+        'version-suffix families checked against the whole snapshot: ranked if the family records no token (largest version only), excluded if a same-family protocol records a token or the version is a superseded duplicate',
     },
     snapshot_as_of: radar.as_of,
     watchlist_covered: `${snapshot.watchlist.length}/${snapshot.watchlist.length}`,
