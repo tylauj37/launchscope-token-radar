@@ -122,15 +122,11 @@ tbody tr:hover{background:rgba(94,234,212,.06)}
   .cards{grid-template-columns:1fr}
   .chains{display:none}
 }
-
 .card .breakdown{margin:8px 0}
 .card .breakdown div{padding:3.5px 0}
 .vtable td{padding:5px 8px}
-
 .reasonGrid{display:grid;grid-template-columns:1fr 1fr;gap:3px 16px;color:var(--muted);font-size:13px;padding:2px 4px}
 .reasonGrid b{color:var(--text)}
-
-/* v3: movers/planner strip, planner view, proof strip */
 .strip,.proofstrip{display:flex;gap:8px;flex-wrap:wrap;align-items:center;background:var(--panel);
   border:1px solid var(--line);border-radius:var(--radius);padding:8px 12px;margin-bottom:10px;font-size:13px}
 .strip-label{color:var(--muted);font-size:11.5px;text-transform:uppercase;letter-spacing:.07em;font-weight:700}
@@ -158,8 +154,26 @@ tbody td{padding:5px 9px}
 .strip-plan{white-space:nowrap;font-size:12.5px}
 #plannerView .card{padding:12px 14px}
 #plannerView .breakdown div{padding:3px 0}
-
-/* v4: best-farmable strip */
 .farmstrip{flex-wrap:wrap;overflow:visible}
 .farmable .verdict{padding:0 7px;font-size:10.5px}
 .tablewrap{max-height:calc(100vh - 390px)}
+#scatter svg{width:100%;height:auto;display:block}
+#scatter .grid{stroke:rgba(36,51,85,.55);stroke-width:1}
+#scatter .axis{fill:var(--muted);font-size:10.5px}
+#scatter .band{fill:rgba(94,234,212,.10)}
+#scatter .fit{stroke:var(--mint);stroke-width:2}
+#scatter .peerpt{fill:var(--mint);opacity:.75}
+#scatter .rankedpt{fill:var(--amber);opacity:.65}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;vertical-align:0}
+.dot.peer{background:var(--mint)} .dot.ranked{background:var(--amber)}
+#nearMiss .slug{max-width:none}
+.cmpAdd{background:none;border:1px solid var(--line);color:var(--muted);border-radius:999px;
+  padding:0 8px;font:inherit;font-size:11px;cursor:pointer;margin-top:2px}
+.cmpAdd:hover{color:var(--mint);border-color:var(--mint)}
+.cmpX{background:none;border:0;color:var(--rose);cursor:pointer;font:inherit;padding:0 2px}
+#compareTray{flex-wrap:wrap;overflow:visible}
+.controls .search{flex:1 1 150px}
+.controls{gap:9px;padding:8px 12px}
+.cmpAdd{margin-left:6px}
+.farmstrip .mover{font-size:11.5px;padding:3px 8px}
+.strip{padding:6px 10px}

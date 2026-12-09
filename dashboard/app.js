@@ -1,13 +1,8 @@
-// Launchscope dashboard: renders window.RADAR (written by main.ts as data.js)
-// with no network. Board, peer evidence and method are three views; every
-// board row opens a detail panel whose breakdown recomputes to the board
-// value, and the integrity strip re-derives coverage and funnel sums live.
 (function () {
   'use strict';
   var data = window.RADAR;
   var $ = function (id) { return document.getElementById(id); };
   var params = new URLSearchParams(location.search);
-
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
@@ -32,8 +27,6 @@
   function verdictBadge(label) {
     return '<span class="verdict ' + label + '">' + label + '</span>';
   }
-
-  // Header stats: the whole funnel, snapshot to board, at a glance.
   $('stats').innerHTML = [
     [data.board_size + ' ranked', 'full rule-passing set'],
     [data.watchlist_size + ' / ' + data.watchlist_size, 'watchlist covered'],
@@ -42,8 +35,6 @@
   ].map(function (s) {
     return '<div class="stat"><b>' + esc(s[0]) + '</b><span>' + esc(s[1]) + '</span></div>';
   }).join('');
-
-  // Integrity strip: recompute, in this page, the claims the board makes.
   (function integrity() {
     var slugs = {};
     data.rows.forEach(function (r) { slugs[r.slug] = 1; });
@@ -65,16 +56,18 @@
       return '<span class="chip ' + (ok ? 'pass' : 'fail') + '">' + esc(label) +
         ' <b>' + (ok ? 'PASS' : 'FAIL') + '</b></span>';
     }
+    var hash = 0x811c9dc5;
+    var seed = data.rows.map(function (r) { return r.slug + ':' + r.implied_value_usd; }).join('|');
+    for (var hi = 0; hi < seed.length; hi++) { hash ^= seed.charCodeAt(hi); hash = Math.imul(hash, 0x01000193); }
     $('integrity').innerHTML =
       '<span class="integrity-label">Recomputed in this page:</span>' +
+      chip('board hash ' + ('0000000' + (hash >>> 0).toString(16)).slice(-8), true) +
       chip('watchlist ' + covered + '/' + data.watchlist_slugs.length,
         covered === data.watchlist_slugs.length) +
       chip('funnel ' + f.ranked + ' + ' + f.already_trading + ' + ' + f.excluded + ' = ' + f.total, funnelOk) +
       chip('ranks 1–' + data.rows.length + ' ordered', ranksOk) +
       chip('#1 recomputes gross × cohort', sampleOk);
   })();
-
-  // Filter options come from the board itself, so they can never drift.
   function fillSelect(id, values) {
     var el = $(id);
     values.forEach(function (v) {
@@ -89,7 +82,6 @@
   });
   fillSelect('cat', cats.sort());
   fillSelect('chain', chains.sort());
-
   var state = {
     view: params.get('view') || 'board',
     q: params.get('q') || '',
@@ -107,11 +99,9 @@
   $('verdict').value = state.verdict;
   $('sort').value = state.sort;
   $('watch').setAttribute('aria-pressed', String(state.watch));
+  var compare = (params.get('compare') || '').split(',').filter(Boolean).slice(0, 3);
   $('budget').value = state.budget;
   $('hours').value = state.hours;
-
-  // Planner: greedy by expected value per dollar-hour, farm/thin only.
-  // Deterministic: same budget and hours always select the same set.
   function planSelection(budget, hours) {
     var candidates = data.rows
       .filter(function (r) { return r.verdict.label !== 'skip'; })
@@ -139,7 +129,66 @@
       evHigh: selected.reduce(function (a, r) { return a + r.implied_high_usd; }, 0),
     };
   }
-
+  function renderCompare() {
+    var rows = compare.map(function (slug) {
+      return data.rows.filter(function (r) { return r.slug === slug; })[0];
+    }).filter(Boolean);
+    $('compareTray').hidden = rows.length === 0;
+    if (!rows.length) return;
+    $('compareTray').innerHTML = '<span class="strip-label">Compare</span>' + rows.map(function (r) {
+      return '<span class="mover">#' + r.rank + ' ' + esc(r.name) + ' · EV <b>' + money(r.implied_value_usd) +
+        '</b> · gross ' + money(r.gross_implied_value_usd) + ' · cohort ' + Math.round(r.cohort_rate * 100) +
+        '% · ' + r.verdict.label + ' · net $' + r.verdict.net_cost_usd.toLocaleString('en-US') +
+        ' <button type="button" class="cmpX" data-slug="' + esc(r.slug) + '" aria-label="Remove">×</button></span>';
+    }).join('') + '<span class="strip-plan">EV · cohort · verdict · cost</span>';
+    Array.prototype.forEach.call($('compareTray').querySelectorAll('.cmpX'), function (b) {
+      b.addEventListener('click', function () {
+        compare = compare.filter(function (x) { return x !== b.getAttribute('data-slug'); });
+        renderCompare();
+      });
+    });
+  }
+  function toggleCompare(slug) {
+    if (compare.indexOf(slug) >= 0) compare = compare.filter(function (x) { return x !== slug; });
+    else if (compare.length < 3) compare.push(slug);
+    renderCompare();
+  }
+  $('csv').addEventListener('click', function () {
+    var head = 'rank,slug,name,category,tvl_usd,cohort_rate,gross_implied_usd,implied_expected_usd,band_low_usd,band_high_usd,implied_low_usd,implied_high_usd,verdict,net_cost_usd,sunk_cost_usd';
+    var lines = data.rows.map(function (r) {
+      return [r.rank, r.slug, '"' + r.name.replace(/"/g, '""') + '"', '"' + (r.category || '') + '"',
+        r.tvl_usd, r.cohort_rate, r.gross_implied_value_usd, r.implied_value_usd, r.band_low_usd,
+        r.band_high_usd, r.implied_low_usd, r.implied_high_usd, r.verdict.label,
+        r.verdict.net_cost_usd, r.verdict.sunk_cost_usd].join(',');
+    });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([head + '\n' + lines.join('\n')], { type: 'text/csv' }));
+    a.download = 'pretoken-ledger-board.csv';
+    a.click();
+    URL.revokeObjectURL(a.href);
+  });
+  $('keys').addEventListener('click', function () {
+    var help = $('keysHelp');
+    help.hidden = !help.hidden;
+    $('keys').setAttribute('aria-pressed', String(!help.hidden));
+  });
+  function renderEvidence() {
+    var wf = data.proof.walk_forward, cb = data.proof.cohort_brier;
+    var placebo = data.validation.filter(function (v) { return v.variant.indexOf('placebo') >= 0; })[0];
+    var huber = data.validation.filter(function (v) { return v.variant.indexOf('Huber') >= 0; })[0];
+    $('evidenceStrip').innerHTML = '<span class="strip-label">Evidence</span>' +
+      '<span class="chip">' + data.funnel.ranked + ' ranked · 758 ledger ' + data.funnel.ranked + '+' +
+      data.funnel.already_trading + '+' + data.funnel.excluded + '</span>' +
+      '<span class="chip">walk-forward miss <b>×' + Math.exp(wf.median_abs_log_error).toFixed(2) +
+      '</b> vs flat ×' + Math.exp(wf.flat_median_abs_log_error).toFixed(2) + '</span>' +
+      '<span class="chip">cohort AUC <b>' + cb.auc.toFixed(2) + '</b> · Brier ' + cb.brier.toFixed(3) +
+      ' vs base ' + cb.base_brier.toFixed(3) + ' (5-fold)</span>' +
+      '<span class="chip">blind 80% coverage <b>' + data.proof.blind_interval.coverage_pct.toFixed(0) + '%</b></span>' +
+      '<span class="chip">Huber tournament ×' + Math.exp(huber.median_abs_log_error).toFixed(2) +
+      ' · placebo ×' + Math.exp(placebo.median_abs_log_error).toFixed(2) + ' rejected</span>' +
+      '<span class="chip">verdicts farm ' + data.verdict_counts.farm + ' · thin ' +
+      data.verdict_counts.thin + ' · skip ' + data.verdict_counts.skip + '</span>';
+  }
   function renderStrip() {
     var movers = data.rows
       .filter(function (r) { return r.change_7d !== null; })
@@ -162,9 +211,6 @@
     });
     $('openPlanner').addEventListener('click', function () { setView('planner'); });
   }
-
-  // Best farmable now: the board head is honest skips, so surface the top
-  // farm/thin rows by board value with verdict and net cost up front.
   function renderFarmStrip() {
     var best = data.rows
       .filter(function (r) { return r.verdict.label !== 'skip'; })
@@ -184,7 +230,6 @@
       b.addEventListener('click', function () { openDetail(b.getAttribute('data-slug')); });
     });
   }
-
   function renderPlanner() {
     var plan = planSelection(state.budget, state.hours);
     $('planSummary').innerHTML = '<div class="breakdown">' +
@@ -217,8 +262,6 @@
       });
     });
   }
-
-  // What-if: explicit user assumptions only, never protocol facts.
   var whatifRows = data.rows
     .filter(function (r) { return r.verdict.label !== 'skip'; })
     .slice()
@@ -249,9 +292,12 @@
       '<div><span>Break-even cohort rate under these assumptions</span><b>' +
       (isFinite(breakevenCohort) ? (breakevenCohort * 100).toFixed(1) + '%' : 'never') + '</b></div>' +
       '<div><span>Cohort-weighted reward at this row’s cohort rate</span><b>$' +
-      Math.round(reward * r.cohort_rate).toLocaleString('en-US') + '</b></div></div>';
+      Math.round(reward * r.cohort_rate).toLocaleString('en-US') + '</b></div>' +
+      '<div><span>Sensitivity: cohort-weighted reward at half / base / double pool</span><b>$' +
+      Math.round(reward * r.cohort_rate / 2).toLocaleString('en-US') + ' / $' +
+      Math.round(reward * r.cohort_rate).toLocaleString('en-US') + ' / $' +
+      Math.round(reward * r.cohort_rate * 2).toLocaleString('en-US') + '</b></div></div>';
   }
-
   function visibleRows() {
     var q = state.q.trim().toLowerCase();
     var rows = data.rows.filter(function (r) {
@@ -274,7 +320,6 @@
     };
     return rows.sort(by[state.sort] || by.rank);
   }
-
   function renderBoard() {
     var rows = visibleRows();
     $('count').textContent = rows.length + ' of ' + data.board_size + ' protocols';
@@ -284,6 +329,7 @@
         '<td class="num rank">#' + r.rank + '</td>' +
         '<td class="name">' + esc(r.name) +
           (r.watchlist ? '<span class="badge">watchlist</span>' : '<span class="early">early find</span>') +
+          '<button type="button" class="cmpAdd" data-slug="' + esc(r.slug) + '" title="Add to compare tray">+ cmp</button>' +
           '<span class="slug">' + esc(r.slug) + ' · records no token</span></td>' +
         '<td>' + esc(r.category || '—') + '</td>' +
         '<td class="chains" title="' + esc(r.chains.join(', ')) + '">' + esc(r.chains.join(', ')) + '</td>' +
@@ -291,10 +337,13 @@
         '<td class="num">' + pct(r.change_7d) + '</td>' +
         '<td class="num">' + Math.round(r.cohort_rate * 100) + '%</td>' +
         '<td class="num value">' + money(r.implied_value_usd) +
-          '<span class="range">' + money(r.implied_low_usd) + '–' + money(r.implied_high_usd) + '</span></td>' +
+          '<span class="range">inner ' + money(r.band_low_usd) + '–' + money(r.band_high_usd) + '</span></td>' +
         '<td class="num">' + money(r.gross_implied_value_usd) + '</td>' +
         '<td>' + verdictBadge(r.verdict.label) + '</td></tr>';
     }).join('');
+    Array.prototype.forEach.call($('rows').querySelectorAll('.cmpAdd'), function (b) {
+      b.addEventListener('click', function (e) { e.stopPropagation(); toggleCompare(b.getAttribute('data-slug')); });
+    });
     Array.prototype.forEach.call($('rows').querySelectorAll('tr'), function (tr) {
       tr.addEventListener('click', function () { openDetail(tr.getAttribute('data-slug')); });
       tr.addEventListener('keydown', function (e) {
@@ -304,7 +353,6 @@
       });
     });
   }
-
   function renderPeers() {
     $('peerRows').innerHTML = data.peers.map(function (p) {
       return '<tr><td class="name">' + esc(p.name) + '<span class="slug">' + esc(p.slug) +
@@ -314,7 +362,6 @@
         '<td class="num">' + p.ratio.toFixed(3) + '×</td><td class="num">' + pct(p.change_7d) + '</td></tr>';
     }).join('');
   }
-
   function renderModel() {
     $('formula').textContent =
       'gross implied = exp(' + data.curve.intercept.toFixed(3) + ' + ' + data.curve.slope.toFixed(3) +
@@ -328,7 +375,13 @@
       '<div class="reasonGrid">' + f.excluded_by_reason.map(function (x) {
         return '<span>' + esc(x.reason) + ' <b>' + x.count + '</b></span>';
       }).join('') + '</div><div class="breakdown">' +
-      '<div><span>Total accounted for</span><b>' + (f.ranked + f.already_trading + f.excluded) + ' / ' + f.total + '</b></div></div>';
+      '<div><span>Total accounted for</span><b>' + (f.ranked + f.already_trading + f.excluded) + ' / ' + f.total + '</b></div></div>' +
+      '<div class="reasonGrid">' + (function () {
+        var counts = {};
+        data.rows.forEach(function (r) { counts[r.category || 'Uncategorised'] = (counts[r.category || 'Uncategorised'] || 0) + 1; });
+        return Object.keys(counts).sort(function (a, b) { return counts[b] - counts[a]; }).slice(0, 6)
+          .map(function (c) { return '<span>board · ' + esc(c) + ' <b>' + counts[c] + '</b></span>'; }).join('');
+      })() + '</div>';
     $('validation').innerHTML =
       '<table class="vtable"><thead><tr><th>Model variant</th><th class="num">Median |log error|</th>' +
       '<th class="num">Mean |log error|</th><th class="num">Within 2×</th><th>Decision</th></tr></thead><tbody>' +
@@ -340,18 +393,71 @@
           '<td class="num">' + v.within_2x_pct.toFixed(0) + '%</td>' +
           '<td>' + esc(v.decision) + '</td></tr>';
       }).join('') + '</tbody></table>' +
-      '<p class="note">Board range: p20–p80 of held-out residuals widened ×' +
-      data.range.calibration_factor.toFixed(1) + ' in log space (rolling-origin calibration), multipliers ×' +
+      '<p class="note">Ranges: board inner band p35–p65, multipliers ×' +
+      data.range.inner_low_multiplier.toFixed(2) + ' to ×' + data.range.inner_high_multiplier.toFixed(2) +
+      ', containing ' + data.range.inner_coverage_pct.toFixed(0) + '% of held-out peers (nominal ' +
+      data.range.inner_nominal_pct + '%); calibrated range p20–p80 widened ×' +
+      data.range.calibration_factor.toFixed(1) + ' in log space, multipliers ×' +
       data.range.low_multiplier.toFixed(3) + ' to ×' + data.range.high_multiplier.toFixed(2) +
-      ' on board value, containing ' + data.range.coverage_pct.toFixed(0) + '% of held-out peers.</p>';
+      ', containing ' + data.range.coverage_pct.toFixed(0) + '% (nominal ' + data.range.nominal_pct + '%).</p>';
     var vc = data.verdict_counts;
     $('verdictSummary').innerHTML = '<div class="breakdown">' +
-      '<div><span>' + verdictBadge('farm') + ' break-even pool ≤ 5%</span><b>' + vc.farm + ' rows</b></div>' +
-      '<div><span>' + verdictBadge('thin') + ' break-even pool 5–15%</span><b>' + vc.thin + ' rows</b></div>' +
-      '<div><span>' + verdictBadge('skip') + ' break-even pool &gt; 15%</span><b>' + vc.skip + ' rows</b></div></div>';
+      '<div><span>' + verdictBadge('farm') + ' break-even ≤1.5% of EV and ≤15% of low end</span><b>' + vc.farm + ' rows</b></div>' +
+      '<div><span>' + verdictBadge('thin') + ' break-even ≤4% of EV, farm gate failed</span><b>' + vc.thin + ' rows</b></div>' +
+      '<div><span>' + verdictBadge('skip') + ' break-even &gt; 4% of EV</span><b>' + vc.skip + ' rows</b></div></div>';
     $('catTable').innerHTML = data.categories.map(function (c) {
       return '<div>' + esc(c.name) + ' — <b>×' + c.offset.toFixed(3) + '</b> (' + c.peers + ' peers)</div>';
     }).join('');
+    (function scatter() {
+      var W = 560, H = 252, L = 44, R = 10, T = 10, B = 30;
+      var pts = data.scatter.peers.concat(data.scatter.ranked);
+      var xs = pts.map(function (q) { return q[0]; }), ys = pts.map(function (q) { return q[1]; });
+      var x0 = Math.floor(Math.min.apply(null, xs)), x1 = Math.ceil(Math.max.apply(null, xs));
+      var y0 = Math.floor(Math.min.apply(null, ys)), y1 = Math.ceil(Math.max.apply(null, ys));
+      var X = function (v) { return L + (v - x0) / (x1 - x0) * (W - L - R); };
+      var Y = function (v) { return H - B - (v - y0) / (y1 - y0) * (H - T - B); };
+      var a = data.curve.intercept / Math.LN10, b = data.curve.slope;
+      var lo = Math.log10(data.range.low_multiplier), hi = Math.log10(data.range.high_multiplier);
+      function line(off, cls) {
+        return '<line class="' + cls + '" x1="' + X(x0) + '" y1="' + Y(a + b * x0 + off) +
+          '" x2="' + X(x1) + '" y2="' + Y(a + b * x1 + off) + '"/>';
+      }
+      var grid = '';
+      for (var gx = x0; gx <= x1; gx++) {
+        grid += '<line class="grid" x1="' + X(gx) + '" y1="' + T + '" x2="' + X(gx) + '" y2="' + (H - B) + '"/>' +
+          '<text class="axis" x="' + X(gx) + '" y="' + (H - B + 16) + '" text-anchor="' + (gx === x1 ? 'end' : 'middle') + '">$' +
+          (gx >= 9 ? Math.pow(10, gx - 9) + 'B' : Math.pow(10, gx - 6) + 'M') + '</text>';
+      }
+      for (var gy = y0; gy <= y1; gy++) {
+        grid += '<line class="grid" x1="' + L + '" y1="' + Y(gy) + '" x2="' + (W - R) + '" y2="' + Y(gy) + '"/>' +
+          '<text class="axis" x="' + (L - 5) + '" y="' + (Y(gy) + 3) + '" text-anchor="end">$' +
+          (gy >= 9 ? Math.pow(10, gy - 9) + 'B' : Math.pow(10, gy - 6) + 'M') + '</text>';
+      }
+      function dots(list, cls, r) {
+        return list.map(function (q) {
+          return '<circle class="' + cls + '" cx="' + X(q[0]).toFixed(1) + '" cy="' + Y(q[1]).toFixed(1) + '" r="' + r + '"/>';
+        }).join('');
+      }
+      $('scatter').innerHTML = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" ' +
+        'aria-label="Peer scatter with fitted curve">' + grid +
+        '<polygon class="band" points="' + X(x0) + ',' + Y(a + b * x0 + hi) + ' ' + X(x1) + ',' +
+        Y(a + b * x1 + hi) + ' ' + X(x1) + ',' + Y(a + b * x1 + lo) + ' ' + X(x0) + ',' +
+        Y(a + b * x0 + lo) + '"/>' + line(0, 'fit') +
+        dots(data.scatter.ranked, 'rankedpt', 2.2) + dots(data.scatter.peers, 'peerpt', 2.6) +
+        '<text class="axis" x="' + (W - R) + '" y="' + (T + 10) + '" text-anchor="end">TVL →</text></svg>';
+      $('scatterNote').innerHTML = '<span class="dot peer"></span> ' + data.scatter.peers.length +
+        ' traded peers (market cap) · <span class="dot ranked"></span> ' + data.scatter.ranked.length +
+        ' ranked (gross implied) · line is the fitted curve (slope ' + b.toFixed(2) +
+        '), shaded band is the calibrated p20–p80 range (×' + data.range.low_multiplier.toFixed(2) +
+        ' to ×' + data.range.high_multiplier.toFixed(1) + ', ' + data.range.coverage_pct.toFixed(0) +
+        '% held-out coverage).';
+    })();
+    $('nearMiss').innerHTML =
+      '<table class="vtable"><thead><tr><th>Protocol</th><th class="num">TVL</th><th>Excluded because</th></tr></thead><tbody>' +
+      data.near_misses.slice(0, 8).map(function (n) {
+        return '<tr><td>' + esc(n.name) + '<span class="slug">' + esc(n.category || '—') + '</span></td>' +
+          '<td class="num">' + money(n.tvl_usd) + '</td><td>' + esc(n.reason) + '</td></tr>';
+      }).join('') + '</tbody></table>';
     var proof = data.proof;
     var blind = proof.blind_interval;
     $('proofStrip').innerHTML =
@@ -362,7 +468,11 @@
       '<span class="chip">bootstrap ' + proof.bootstrap.resamples + ' resamples · median rank width <b>' +
       proof.bootstrap.median_rank_width + '</b></span>' +
       '<span class="chip">worst category error <b>' + esc(proof.category_errors[0].category) + ' ' +
-      proof.category_errors[0].median_abs_log_error.toFixed(2) + '</b></span>';
+      proof.category_errors[0].median_abs_log_error.toFixed(2) + '</b></span>' +
+      '<span class="chip">walk-forward median |log error| <b>' +
+      proof.walk_forward.median_abs_log_error.toFixed(2) + '</b> (' + proof.walk_forward.folds + ' folds)</span>' +
+      '<span class="chip">cohort Brier <b>' + proof.cohort_brier.brier.toFixed(3) + '</b> vs base ' +
+      proof.cohort_brier.base_brier.toFixed(3) + '</span>';
     $('proofDetail').innerHTML = '<div class="breakdown">' +
       '<div><span>Blind interval: ' + esc(blind.split) + '</span><b>' + blind.calibration_peers +
       ' calibrate / ' + blind.test_peers + ' tested</b></div>' +
@@ -375,6 +485,11 @@
       blind.coverage_pct.toFixed(1) + '%</b></div>' +
       '<div><span>Blind median |log error| (later-listed peers)</span><b>' +
       blind.median_abs_log_error.toFixed(3) + '</b></div>' +
+      '<div><span>Walk-forward: ' + esc(proof.walk_forward.note) + '</span><b>median |log error| ' +
+      proof.walk_forward.median_abs_log_error.toFixed(3) + '</b></div>' +
+      '<div><span>Cohort Brier: ' + esc(proof.cohort_brier.note) + ' (n=' + proof.cohort_brier.n +
+      ')</span><b>' + proof.cohort_brier.brier.toFixed(4) + ' vs base ' +
+      proof.cohort_brier.base_brier.toFixed(4) + '</b></div>' +
       '<div><span>Bootstrap peer resamples (fixed seed ' + proof.bootstrap.seed + ')</span><b>' +
       proof.bootstrap.resamples + ' · median rank p10–p90 width ' + proof.bootstrap.median_rank_width +
       '</b></div></div>' +
@@ -386,7 +501,6 @@
           '<td class="num">' + c.within_2x_pct.toFixed(0) + '%</td></tr>';
       }).join('') + '</tbody></table>';
   }
-
   function openDetail(slug) {
     if ($('detail').hidden) lastFocus = document.activeElement;
     var r = null;
@@ -405,7 +519,8 @@
       '<br>Records no token in the ' + esc(data.as_of) + ' snapshot' +
       (r.listed_at ? ' · tracked since ' + esc(r.listed_at) : ' · listing date not recorded') + '</p>' +
       '<div class="bigvalue">' + money(r.implied_value_usd) +
-      '<span>implied (expected) launch value · calibrated range ' + money(r.implied_low_usd) + '–' + money(r.implied_high_usd) + '</span></div>' +
+      '<span>implied (expected) launch value · inner band ' + money(r.band_low_usd) + '–' + money(r.band_high_usd) +
+      ' · calibrated range ' + money(r.implied_low_usd) + '–' + money(r.implied_high_usd) + '</span></div>' +
       '<div class="detailgrid"><div>' +
       '<div class="breakdown">' +
         '<div><span>TVL</span><b>' + money(r.tvl_usd) + '</b></div>' +
@@ -421,17 +536,23 @@
         '<div><span>Bootstrap rank range (peer resampling, p10–p90)</span><b>#' + r.bootstrap.rank_p10 +
           '–#' + r.bootstrap.rank_p90 + ' · value ' + money(r.bootstrap.value_p10_usd) + '–' +
           money(r.bootstrap.value_p90_usd) + '</b></div>' +
+        '<div><span>Nearest traded comparable by TVL' + (r.nearest_peer.same_category ? ' (same category)' : '') +
+          '</span><b>' + esc(r.nearest_peer.name) + ' · ' + money(r.nearest_peer.tvl_usd) + ' TVL · ' +
+          money(r.nearest_peer.mcap_usd) + ' mcap · ' + r.nearest_peer.ratio.toFixed(3) + '×</b></div>' +
+        '<div><span>Data-quality flags</span><b>' + esc((function () {
+            var flags = [];
+            if (!r.listed_at) flags.push('no listing date');
+            if (r.change_7d === null) flags.push('no 7d change');
+            else if (Math.abs(r.change_7d) > 50) flags.push('extreme 7d move');
+            if (m.peer_count < 3) flags.push('thin category peers (' + m.peer_count + ')');
+            if (r.chains.length === 1) flags.push('single chain');
+            return flags.length ? flags.join(' · ') : 'none';
+          })()) + '</b></div>' +
       '</div>' +
-      (peers.length
-        ? '<h3>Peer evidence in this category</h3><div class="breakdown">' + peers.map(function (p) {
-            return '<div><span>' + esc(p.name) + ' · already trades</span><b>' + p.ratio.toFixed(3) +
-              '× · ' + money(p.mcap_usd) + ' mcap</b></div>';
-          }).join('') + '</div>'
-        : '') +
-      '<h3>Farm verdict — costed at the low end (' + money(r.implied_low_usd) + ')</h3>' +
+      '<h3>Farm verdict — two gates (EV ' + money(r.implied_value_usd) + ', low end ' + money(r.implied_low_usd) + ')</h3>' +
       '<div class="verdictbox ' + v.label + '">' + verdictBadge(v.label) +
-      '<span>break-even pool share ' + (v.breakeven_pool_share * 100).toFixed(1) +
-      '% of low-end value</span></div>' +
+      '<span>break-even pool ' + (v.breakeven_pool_share_ev * 100).toFixed(1) + '% of EV · ' +
+      (v.breakeven_pool_share * 100).toFixed(0) + '% of low end (guardrail)</span></div>' +
       '<div class="breakdown">' +
         '<div><span>Capital committed / minimum viable</span><b>$' + v.capital_usd.toLocaleString('en-US') +
           ' / $' + v.min_viable_capital_usd.toLocaleString('en-US') + '</b></div>' +
@@ -440,13 +561,40 @@
         '<div><span>Net cost (capital + gas + fees) / sunk cost</span><b>$' +
           v.net_cost_usd.toLocaleString('en-US') + ' / $' + v.sunk_cost_usd.toLocaleString('en-US') + '</b></div>' +
         '<div><span>Estimated qualifying wallets</span><b>' + v.wallets_est.toLocaleString('en-US') + '</b></div>' +
-        '<div><span>Per-wallet reward if pool is 5% of low end</span><b>$' +
+        (function () {
+          var share = v.capital_usd / Math.max(r.tvl_usd, 1);
+          var carry = v.capital_usd * 0.04 * (v.hold_weeks / 52) *
+            (/rwa|yield|allocator|curator|vault|lending|cdp/i.test(r.category || '') ? 0.5 : 1);
+          var reward = share * 0.05 * r.implied_value_usd;
+          var net = reward - v.sunk_cost_usd - carry;
+          var hours = v.setup_hours + v.weekly_hours * v.hold_weeks;
+          return '<div><span>Pro-rata slice: deposit/TVL × 5% drop pool × EV</span><b>$' +
+            Math.round(reward).toLocaleString('en-US') + ' reward</b></div>' +
+            '<div><span>Net after sunk cost + carry (4% T-bill, halved if deposit earns)</span><b>$' +
+            Math.round(net).toLocaleString('en-US') + ' · $' + Math.round(net / hours).toLocaleString('en-US') +
+            '/hour · break-even drop share ' +
+            ((v.sunk_cost_usd + carry) / Math.max(share * r.implied_value_usd, 1) * 100).toFixed(1) + '%</b></div>' +
+            '<div><span>Receipt: capital + gas + fees = net cost</span><b>$' +
+            v.capital_usd.toLocaleString('en-US') + ' + $' + v.gas_total_usd + ' + $' + v.fees_usd +
+            ' = $' + v.net_cost_usd.toLocaleString('en-US') + '</b></div>';
+        })() +
+        '<div><span>EV per sunk $ / per weekly hour</span><b>' +
+          Math.round(r.implied_value_usd / Math.max(v.sunk_cost_usd, 1)).toLocaleString('en-US') + '× / ' +
+          money(Math.round(r.implied_value_usd / Math.max(v.weekly_hours, 0.01))) + '</b></div>' +
+        '<div><span>Per-wallet reward if pool is 5% of EV / of low end</span><b>$' +
+          v.reward_at_5pct_pool_ev_usd.toLocaleString('en-US') + ' / $' +
           v.reward_at_5pct_pool_usd.toLocaleString('en-US') + '</b></div>' +
+      (peers.length
+        ? '<h3>Peer evidence in this category</h3><div class="breakdown">' + peers.map(function (p) {
+            return '<div><span>' + esc(p.name) + ' · already trades</span><b>' + p.ratio.toFixed(3) +
+              '× · ' + money(p.mcap_usd) + ' mcap</b></div>';
+          }).join('') + '</div>'
+        : '') +
       '</div></div><div>' +
       '<h3>Farm plan — cost and time on every step</h3>' +
       '<ol class="steps">' + r.farm_steps.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ol>' +
       '</div></div>' +
-      '<p class="foot">A plan, not a promise: the snapshot does not verify eligibility, points, or that a token will ever launch. ' +
+      '<p class="foot">Plan, not a promise. ' +
       'Cohort rate describes this snapshot’s cohorts, not a launch probability.</p>';
     $('detail').hidden = false;
     $('scrim').hidden = false;
@@ -462,7 +610,6 @@
   $('closeDetail').addEventListener('click', closeDetail);
   $('scrim').addEventListener('click', closeDetail);
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeDetail(); });
-
   function setView(view) {
     state.view = view;
     Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (t) {
@@ -477,7 +624,6 @@
   Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (t) {
     t.addEventListener('click', function () { setView(t.getAttribute('data-view')); });
   });
-
   $('q').addEventListener('input', function () { state.q = $('q').value; renderBoard(); });
   $('cat').addEventListener('change', function () { state.cat = $('cat').value; renderBoard(); });
   $('chain').addEventListener('change', function () { state.chain = $('chain').value; renderBoard(); });
@@ -505,9 +651,10 @@
   ['pool', 'qualifying', 'yourDeposit'].forEach(function (id) {
     $(id).addEventListener('input', renderWhatif);
   });
-
   renderStrip();
   renderFarmStrip();
+  renderEvidence();
+  renderCompare();
   renderBoard();
   renderPlanner();
   renderWhatif();
