@@ -8,205 +8,207 @@
 </head>
 <body>
 <header class="top">
-  <div class="brand">
-    <div class="mark" aria-hidden="true"><span></span></div>
-    <div>
-      <h1>PreToken Ledger</h1>
-      <p>Pre-token protocols ranked by cohort-weighted implied launch value — gross peer price × cohort rate, proof on the page</p>
-    </div>
-  </div>
-  <div class="stats" id="stats"></div>
+<div class="brand">
+<div class="mark" aria-hidden="true"><span></span></div>
+<div>
+<h1>PreToken Ledger</h1>
+<p>Pre-token protocols ranked by odds-weighted implied launch value — ensemble gross × peer-record odds, proof on the page</p>
+</div>
+</div>
+<div class="stats" id="stats"></div>
 </header>
 <div class="integrity" id="integrity" aria-label="Integrity checks recomputed in this page"></div>
 <nav class="tabs" aria-label="Views">
-  <button type="button" data-view="board" class="tab active">Pre-token board</button>
-  <button type="button" data-view="planner" class="tab">Planner · what-if</button>
-  <button type="button" data-view="peers" class="tab">Already trading · peer evidence</button>
-  <button type="button" data-view="model" class="tab">Method · funnel · validation</button>
+<button type="button" data-view="board" class="tab active">Pre-token board</button>
+<button type="button" data-view="planner" class="tab">Planner · what-if</button>
+<button type="button" data-view="peers" class="tab">Already trading · peer evidence</button>
+<button type="button" data-view="model" class="tab">Method · funnel · validation</button>
 </nav>
 <section class="controls" id="controls">
-  <label class="search">Search
-    <input id="q" type="search" placeholder="Protocol, category or chain…" autocomplete="off">
-  </label>
-  <label>Category
-    <select id="cat"><option value="">All categories</option></select>
-  </label>
-  <label>Chain
-    <select id="chain"><option value="">All chains</option></select>
-  </label>
-  <label>Farm verdict
-    <select id="verdict">
-      <option value="">All verdicts</option>
-      <option value="farm">Farm</option>
-      <option value="thin">Thin</option>
-      <option value="skip">Skip</option>
-    </select>
-  </label>
-  <label>Sort by
-    <select id="sort">
-      <option value="rank">Rank · implied (expected)</option>
-      <option value="ev">Gross implied</option>
-      <option value="cohort">Cohort rate</option>
-      <option value="tvl">TVL</option>
-      <option value="growth">7d growth</option>
-      <option value="age">Age with no token</option>
-      <option value="name">Name</option>
-    </select>
-  </label>
-  <button type="button" id="watch" class="toggle" aria-pressed="false">Watchlist only</button>
-  <button type="button" id="csv" class="toggle">Export CSV</button>
-  <button type="button" id="keys" class="toggle" aria-pressed="false">Keys</button>
-  <span class="count" id="count"></span>
+<label class="search">Search
+<input id="q" type="search" placeholder="Protocol, category or chain…" autocomplete="off">
+</label>
+<label>Category
+<select id="cat"><option value="">All categories</option></select>
+</label>
+<label>Chain
+<select id="chain"><option value="">All chains</option></select>
+</label>
+<label>Farm verdict
+<select id="verdict">
+<option value="">All verdicts</option>
+<option value="farm">Farm</option>
+<option value="thin">Thin</option>
+<option value="skip">Skip</option>
+</select>
+</label>
+<label>Sort by
+<select id="sort">
+<option value="rank">Rank · implied (expected)</option>
+<option value="ev">Gross implied</option>
+<option value="cohort">Peer-record odds</option>
+<option value="tvl">TVL</option>
+<option value="growth">7d growth</option>
+<option value="age">Age with no token</option>
+<option value="name">Name</option>
+</select>
+</label>
+<button type="button" id="watch" class="toggle" aria-pressed="false">Watchlist only</button>
+<button type="button" id="csv" class="toggle">Export CSV</button>
+<button type="button" id="keys" class="toggle" aria-pressed="false">Keys</button>
+<span class="count" id="count"></span>
 </section>
 <main>
-  <section id="boardView">
-    <div class="strip" id="strip" aria-label="Movers and planner summary"></div>
-    <div class="strip farmstrip" id="farmStrip" aria-label="Best farmable now"></div>
-    <div class="strip" id="evidenceStrip" aria-label="Evidence summary"></div>
-    <div class="strip" id="compareTray" aria-label="Compare tray" hidden></div>
-    <p class="note" id="keysHelp" hidden>Keyboard: Tab to a row, Enter opens detail, ↑/↓ moves between rows,
-    Esc closes detail. The + button on a row adds it to the compare tray (up to 3).</p>
-    <div class="tablewrap">
-      <table>
-        <thead><tr>
-          <th class="num">Rank</th><th>Protocol</th><th>Category</th><th>Chains</th>
-          <th class="num">TVL</th><th class="num">7d</th><th class="num">Cohort</th>
-          <th class="num">Implied (expected) · inner band</th><th class="num">Gross implied</th><th>Verdict</th>
-        </tr></thead>
-        <tbody id="rows"></tbody>
-      </table>
-      <p class="empty" id="empty" hidden>No match — clear filters.</p>
-    </div>
-    <p class="foot">“Records no token” is what the sealed snapshot says — not proof a token does not exist.
-    Board value = gross peer price × cohort rate (expected value), ranked by it; gross shown beside it.
-    Cohort = share of same-age, same-category protocols already recording a token — not a launch
-    probability or date. Board band is inner p35–p65; calibrated p20–p80 range is in detail.
-    Verdicts: two gates, EV share with low-end guardrail.</p>
-  </section>
-  <section id="plannerView" hidden>
-    <div class="cards">
-      <article class="card">
-        <h2>Farm planner — budget and time in, a deterministic set out</h2>
-        <div class="planinputs">
-          <label>Capital budget ($)<input id="budget" type="number" min="0" step="250" value="5000"></label>
-          <label>Hours / week<input id="hours" type="number" min="0" step="0.5" value="3"></label>
-        </div>
-        <div id="planSummary"></div>
-        <p class="note">Greedy by EV per dollar-hour, farm/thin only. Capital is committed, not spent;
-        board value is not a reward promise.</p>
-      </article>
-      <article class="card">
-        <h2>What-if calculator — your assumptions, labelled as such</h2>
-        <div class="planinputs">
-          <label>Protocol<select id="whatifRow"></select></label>
-          <label>Assumed reward pool ($)<input id="pool" type="number" min="0" step="50000" value="2500000"></label>
-          <label>Assumed qualifying deposits ($)<input id="qualifying" type="number" min="1" step="1000000" value="25000000"></label>
-          <label>Your deposit ($)<input id="yourDeposit" type="number" min="0" step="50" value="1000"></label>
-        </div>
-        <div id="whatifOut"></div>
-        <p class="note">Nothing here is a protocol fact: pool and deposits are your assumptions.</p>
-      </article>
-      <article class="card wide">
-        <h2>Selected farms</h2>
-        <div class="tablewrap plantable"><table>
-          <thead><tr><th class="num">Rank</th><th>Protocol</th><th>Verdict</th>
-          <th class="num">Capital</th><th class="num">Hours/wk</th><th class="num">Sunk cost</th>
-          <th class="num">Implied (expected)</th><th class="num">Range</th></tr></thead>
-          <tbody id="planRows"></tbody>
-        </table></div>
-      </article>
-    </div>
-  </section>
-  <section id="peerView" hidden>
-    <p class="lede">Already record a token — <strong>never ranked</strong>; peer evidence for the fitted curve.</p>
-    <div class="tablewrap"><table>
-      <thead><tr><th>Protocol</th><th>Category</th><th>Chains</th><th class="num">TVL</th>
-      <th class="num">Market cap</th><th class="num">mcap ÷ TVL</th><th class="num">7d</th></tr></thead>
-      <tbody id="peerRows"></tbody>
-    </table></div>
-  </section>
-  <section id="modelView" hidden>
-    <div class="proofstrip" id="proofStrip" aria-label="Proof summary"></div>
-    <div class="cards">
+<section id="boardView">
+<div class="strip" id="strip" aria-label="Movers and planner summary"></div>
+<div class="strip farmstrip" id="farmStrip" aria-label="Best farmable now"></div>
+<div class="strip" id="evidenceStrip" aria-label="Evidence summary"></div>
+<div class="strip" id="compareTray" aria-label="Compare tray" hidden></div>
+<p class="note" id="keysHelp" hidden>Keyboard: Enter opens detail, ↑/↓ moves rows, Esc closes. + adds to compare tray (max 3).</p>
+<div class="tablewrap">
+<table>
+<thead><tr>
+<th class="num">Rank</th><th>Protocol</th><th>Category</th><th>Chains</th>
+<th class="num">TVL</th><th class="num">7d</th><th class="num">Odds</th>
+<th class="num">Implied (expected) · inner band</th><th class="num">Gross implied</th><th>Verdict</th>
+</tr></thead>
+<tbody id="rows"></tbody>
+</table>
+<p class="empty" id="empty" hidden>No match — clear filters.</p>
+</div>
+<p class="foot">“Records no token” is what the sealed snapshot says — not proof a token does not exist.
+Board value = ensemble gross × peer-record odds (expected value), ranked by it; gross shown beside it.
+Odds = 50/50 cohort rate + fitted logistic peer-record model — not a launch
+probability or date. Dual bands: board inner p35–p65; calibrated p20–p80 range in detail.
+Verdicts: two gates, EV share with low-end guardrail.</p>
+</section>
+<section id="plannerView" hidden>
+<div class="cards">
 <article class="card">
-        <h2>Peer evidence — log TVL vs log market cap, fitted curve and band</h2>
-        <div id="scatter"></div>
-        <p class="note" id="scatterNote"></p>
-      </article>
+<h2>Farm planner — budget and time in, a deterministic set out</h2>
+<div class="planinputs">
+<label>Capital budget ($)<input id="budget" type="number" min="0" step="250" value="5000"></label>
+<label>Hours / week<input id="hours" type="number" min="0" step="0.5" value="3"></label>
+</div>
+<div id="planSummary"></div>
+<p class="note">Greedy by EV per dollar-hour, farm/thin only. Capital is committed, not spent;
+board value is not a reward promise.</p>
+</article>
 <article class="card">
-        <h2>Excluded near-misses — largest first, exact reason each</h2>
-        <div id="nearMiss"></div>
-        <p class="note">Audited strictness: wrapped/staked/bridged/exchange products never rank, however
-        large. Version families are checked against the snapshot; only superseded duplicates are set aside.</p>
-      </article>
-<article class="card">
-        <h2>Held-out validation — leave-one-out on the tokenized peers</h2>
-        <div id="validation"></div>
-        <p class="note">Each peer is priced from the other peers only. Error is |log(predicted ÷ actual market cap)|;
-        lower is better. Terms that fail held-out are shrunk or dropped, and the evidence stays on the page.</p>
-      </article>
-<article class="card">
-        <h2>Snapshot funnel — every protocol accounted for</h2>
-        <div id="funnel"></div>
-        <p class="note">Full rule-passing set, no top-N cut; wrapped/staked/bridged products excluded
-        with reasons. No protocol name is hardcoded.</p>
-      </article>
+<h2>What-if calculator — your assumptions, labelled as such</h2>
+<div class="planinputs">
+<label>Protocol<select id="whatifRow"></select></label>
+<label>Assumed reward pool ($)<input id="pool" type="number" min="0" step="50000" value="2500000"></label>
+<label>Assumed qualifying deposits ($)<input id="qualifying" type="number" min="1" step="1000000" value="25000000"></label>
+<label>Your deposit ($)<input id="yourDeposit" type="number" min="0" step="50" value="1000"></label>
+</div>
+<div id="whatifOut"></div>
+<p class="note">Nothing here is a protocol fact: pool and deposits are your assumptions.</p>
+</article>
 <article class="card wide">
-        <h2>Proof depth — blind interval, bootstrap ranges, category errors</h2>
-        <div id="proofDetail"></div>
-        <p class="note">Blind test, bootstrap rank ranges and category errors are computed at runtime
-        from the snapshot; before/after coverage is reported as measured.</p>
-      </article>
+<h2>Selected farms</h2>
+<div class="tablewrap plantable"><table>
+<thead><tr><th class="num">Rank</th><th>Protocol</th><th>Verdict</th>
+<th class="num">Capital</th><th class="num">Hours/wk</th><th class="num">Sunk cost</th>
+<th class="num">Implied (expected)</th><th class="num">Range</th></tr></thead>
+<tbody id="planRows"></tbody>
+</table></div>
+</article>
+</div>
+</section>
+<section id="peerView" hidden>
+<p class="lede">Already record a token — <strong>never ranked</strong>; peer evidence for the fitted curve.</p>
+<div class="tablewrap"><table>
+<thead><tr><th>Protocol</th><th>Category</th><th>Chains</th><th class="num">TVL</th>
+<th class="num">Market cap</th><th class="num">mcap ÷ TVL</th><th class="num">7d</th></tr></thead>
+<tbody id="peerRows"></tbody>
+</table></div>
+</section>
+<section id="modelView" hidden>
+<div class="proofstrip" id="proofStrip" aria-label="Proof summary"></div>
+<div class="cards">
 <article class="card">
-        <h2>The formula</h2>
-        <p class="formula" id="formula"></p>
-        <ul>
-          <li><strong>Peer curve</strong> — log-log fit of market cap on TVL over the tokenized peers;
-          slope ≈0.52, so size is priced sub-linearly.</li>
-          <li><strong>Category offset</strong> — category peers' median residual, shrunk hard toward
-          zero (weight n/(n+24)); peer count disclosed per detail view.</li>
-          <li><strong>Growth / maturity tilts</strong> — deliberately small: larger terms fail the
-          held-out tests below; chain breadth was tested and dropped.</li>
-          <li><strong>Ranges</strong> — board shows the inner p35–p65 band; detail shows the calibrated
-          p20–p80 range. Both come from held-out residuals widened by the blind-test calibration factor,
-          and both carry their measured coverage.</li>
-          <li><strong>Board value</strong> — gross implied × cohort rate (expected value); gross is always shown beside it.</li>
-        </ul>
-      </article>
+<h2>Peer evidence — log TVL vs log market cap, fitted curve and band</h2>
+<div id="scatter"></div>
+<p class="note" id="scatterNote"></p>
+</article>
 <article class="card">
-        <h2>Farm verdicts — two-gate costing</h2>
-        <div id="verdictSummary"></div>
-        <ul>
-          <li>Net cost = capital committed + gas + fees over the hold; sunk cost excludes the recoverable capital.</li>
-          <li>Break-even pool share = the share of value that must reach qualifying wallets
-          (estimated count) for one wallet to cover sunk cost, measured against expected value and
-          against the calibrated low end as a downside guardrail. Both shares print per row.</li>
-          <li><strong>Farm</strong> if break-even needs ≤1.5% of expected value <em>and</em> ≤15% of the
-          low end; <strong>thin</strong> if ≤4% of expected value but a farm gate fails; <strong>skip</strong> beyond.
-          Pool and wallet figures are stated assumptions; no airdrop yield is invented.</li>
-        </ul>
-      </article>
+<h2>Excluded near-misses — largest first, exact reason each</h2>
+<div id="nearMiss"></div>
+<p class="note">Audited strictness: wrapped/staked/bridged/exchange products never rank, however
+large. Version families are checked against the snapshot; only superseded duplicates are set aside.</p>
+</article>
 <article class="card">
-        <h2>Cohort rate and board value</h2>
-        <ul>
-          <li>For each row: the share of protocols in the same age band and category that already record
-          a token in this snapshot, shrunk toward the age-band rate when the cell is thin.</li>
-          <li>It describes this snapshot's cohorts. It is <strong>not</strong> a probability that a protocol
-          launches, and it carries no date.</li>
-          <li>Board implied value = gross implied × cohort rate (expected value), and the board ranks by it;
-          gross implied stays visible so size and cohort evidence can be weighed separately.</li>
-        </ul>
-      </article>
+<h2>Model tournament — LOO + walk-forward on the tokenized peers</h2>
+<div id="validation"></div>
+<p class="note">Miss = exp(median |log error|). LOO prices each peer from the others; WF block freezes
+training and prices the next 16 later-listed peers; WF 1-step expands and prices the next dated peer.
+Terms must pass held-out tests and the placebo gate; failures stay on the page.</p>
+</article>
+<article class="card">
+<h2>Snapshot funnel — every protocol accounted for</h2>
+<div id="funnel"></div>
+<p class="note">Full rule-passing set, no top-N cut; wrapped/staked/bridged products excluded
+with reasons. No protocol name is hardcoded.</p>
+</article>
 <article class="card wide">
-        <h2>Category offsets and the peers behind them</h2>
-        <div id="catTable" class="catgrid"></div>
-      </article>
-      </div>
-  </section>
+<h2>Proof depth — blind interval, bootstrap ranges, category errors</h2>
+<div id="proofDetail"></div>
+<p class="note">Blind test, bootstrap rank ranges and category errors are computed at runtime
+from the snapshot; before/after coverage is reported as measured.</p>
+</article>
+<article class="card">
+<h2>The formula</h2>
+<p class="formula" id="formula"></p>
+<ul>
+<li><strong>Ensemble curve</strong> — 50/50 log-average of a tuned linear log-log fit
+(slope ≈0.52) and a quadratic curve; tournament winner on LOO + both walk-forwards.
+The page refits the linear curve from the scatter points above and checks it against the board.</li>
+<li><strong>Category offset</strong> — category peers' median residual, shrunk hard toward
+zero (weight n/(n+36)); peer count disclosed per detail view.</li>
+<li><strong>Growth / maturity tilts</strong> — deliberately small: larger terms fail the
+held-out tests below; chain breadth was tested and dropped.</li>
+<li><strong>Ranges</strong> — board shows the inner p35–p65 band; detail shows the calibrated
+p20–p80 range. Both come from held-out residuals widened by the blind-test calibration factor,
+and both carry their measured coverage.</li>
+<li><strong>Board value</strong> — gross implied × peer-record odds (expected value); gross is always shown beside it.</li>
+</ul>
+</article>
+<article class="card">
+<h2>Farm verdicts — two-gate costing</h2>
+<div id="verdictSummary"></div>
+<ul>
+<li>Net cost = capital committed + gas + fees over the hold; sunk cost excludes the recoverable capital.</li>
+<li>Break-even pool share = the share of value that must reach qualifying wallets
+(estimated count) for one wallet to cover sunk cost, measured against expected value and
+against the calibrated low end as a downside guardrail. Both shares print per row.</li>
+<li><strong>Farm</strong> if break-even needs ≤1.5% of expected value <em>and</em> ≤15% of the
+low end; <strong>thin</strong> if ≤4% of expected value but a farm gate fails; <strong>skip</strong> beyond.
+Pool and wallet figures are stated assumptions; no airdrop yield is invented.</li>
+</ul>
+</article>
+<article class="card">
+<h2>Peer-record odds and board value</h2>
+<ul>
+<li>For each row: a fixed 50/50 blend of the cohort rate (same age band and category already
+recording a token, shrunk for thin cells) and fitted logistic odds (log TVL, age, 7d change,
+chains, category), scored 5-fold CV on the cover.</li>
+<li>It describes this snapshot's peer record. It is <strong>not</strong> a probability that a protocol
+launches, and it carries no date.</li>
+<li>Board implied value = gross implied × odds (expected value), and the board ranks by it;
+gross implied stays visible so size and odds evidence can be weighed separately.</li>
+</ul>
+</article>
+<article class="card wide">
+<h2>Category offsets and the peers behind them</h2>
+<div id="catTable" class="catgrid"></div>
+</article>
+</div>
+</section>
 </main>
 <aside id="detail" class="detail" hidden aria-label="Protocol detail">
-  <button type="button" id="closeDetail" class="close" aria-label="Close detail">×</button>
-  <div id="detailBody"></div>
+<button type="button" id="closeDetail" class="close" aria-label="Close detail">×</button>
+<div id="detailBody"></div>
 </aside>
 <div id="scrim" hidden></div>
 <script src="../data.js"></script>
