@@ -44,13 +44,14 @@ top-N cut — and covers all 40 watchlist protocols. No protocol name is hardcod
 ## The model
 
 ```
-gross implied = sqrt( linear[exp(intercept + slope × ln TVL) × category offset × growth × maturity]
-                      × quadratic curve in ln TVL )        (50/50 log-average ensemble)
+gross implied = exp( 0.75 × ln(linear[exp(intercept + slope × ln TVL) × category offset × growth × maturity])
+                   + 0.25 × ln(quadratic curve in ln TVL × category offset^1.25) )
 board implied_value_usd = gross implied × peer-record odds (expected value; board ranks by it)
 ```
 
-- **Ensemble curve** — a 50/50 log-average of a tuned linear log-log fit (slope about 0.52, so size
-  is priced sub-linearly) and a ridge quadratic in ln TVL, both fitted at runtime over the 128
+- **Ensemble curve** — a 75/25 log-average of a tuned linear log-log fit (slope about 0.52, so size
+  is priced sub-linearly) and a ridge quadratic in ln TVL carrying the category offset at 1.25×
+  in log space (the quadratic alone has no category term), both fitted at runtime over the 128
   protocols whose token already trades with a recorded market cap. The dashboard refits the linear
   curve from its embedded peer points in the browser and checks it against the board (PASS).
 - **Category offset** — the category peers' median residual against the curve, shrunk hard toward
@@ -58,51 +59,55 @@ board implied_value_usd = gross implied × peer-record odds (expected value; boa
 - **Growth tilt** — `1 + 0.20 × clamp(change_7d, −50, +100) / 100`; an unreported change counts as 0.
 - **Maturity tilt** — 0.85 rising to 1.00 over three years tracked with no token recorded; an
   unknown listing date counts as one year rather than pretending to know.
-- **Dual bands** — the board shows an inner p35–p65 band (multipliers about ×0.36 to ×2.52,
-  containing 40% of held-out peers at 30% nominal); every detail view also carries the calibrated
-  p20–p80 range widened in log space by the blind-test factor (about ×0.09 to ×13.3, containing
-  82%). Both bands are labelled with measured coverage wherever they appear.
+- **Dual bands** — the board shows an inner p35–p65 band (multipliers about ×0.36 to ×2.57,
+  containing 41% of held-out peers at 30% nominal); every detail view also carries the calibrated
+  p20–p80 range widened in log space by the blind-test factor (about ×0.07 to ×14.1, containing
+  83%). Both bands are labelled with measured coverage wherever they appear.
 
 ### Held-out validation
 
-A 14-variant tournament runs at runtime and prints on the dashboard and in `board.json`: flat
-baseline, log-log curve, category offset, growth and maturity tilts, quadratic curve, the final
-linear+quadratic ensemble, Huber, Theil-Sen, quantile (median), WLS, local-linear peer-similarity,
+A 15-variant tournament runs at runtime and prints on the dashboard and in `board.json`: flat
+baseline, log-log curve, category offset, growth and maturity tilts, quadratic curve, the 50/50 ensemble, the final 75/25 ensemble with offset on the quadratic, Huber, Theil-Sen, quantile (median), WLS, local-linear peer-similarity,
 chain breadth, and a placebo noise control. Each variant is scored three held-out ways — miss =
 exp(median |log error|): leave-one-out, frozen-train walk-forward blocks (train 48/72/96 earlier
 peers, price next 16), and expanding one-step walk-forward over dated peers (train from 32, price
-the next, expand; n=63). Final ensemble: LOO ×3.31, block ×3.10, one-step ×2.48, against flat
-×5.07 / ×4.71 / ×5.23. Huber (×3.40 / ×3.11 / ×2.74), Theil-Sen, quantile, WLS and local-linear
-all lose the balanced tournament; chain breadth worsens error and is dropped; the placebo degrades
-LOO to ×3.60 and is rejected by the noise gate.
+the next, expand; n=63). Final ensemble: LOO ×3.25, block ×3.10, one-step ×2.45, against flat
+×5.07 / ×4.71 / ×5.23 and the previous 50/50 ensemble ×3.31 / ×3.10 / ×2.48 — it improves LOO
+and one-step without worsening block. Huber (×3.40 / ×3.11 / ×2.74), Theil-Sen, quantile, WLS
+and local-linear all lose the balanced tournament; chain breadth worsens error and is dropped;
+the placebo degrades LOO to ×3.56 and is rejected by the noise gate. Ridge feature stacks,
+kNN-residual and gradient-boosted-stump residual models were also tested offline and rejected:
+all worsened LOO/block materially.
 
 Proof depth, also computed at runtime and printed on the method view and in `board.json`:
 
 - **Blind interval test** — the earlier-listed half of the peers (64) calibrates an 80% interval
   from its leave-one-out residuals; the later-listed half (64) is tested without being used for
-  fitting or calibration. Uncalibrated blind coverage is 67.2% — later-listed peers are harder to
+  fitting or calibration. Uncalibrated blind coverage is 65.6% — later-listed peers are harder to
   price. A widening factor chosen conformal-style — smallest factor whose rolling-origin coverage
-  inside the calibration half only reaches the nominal 80% (×1.55 in log space, nested coverage
-  83.3%) — lifts measured blind coverage to 89.1% at a median |log error| of 1.503, reported
+  inside the calibration half only reaches the nominal 80% (×1.58 in log space on a fine 0.01 grid, nested coverage
+  83.3%) — lifts measured blind coverage to 89.1% at a median |log error| of 1.464, reported
   before/after on the dashboard and in `board.json`.
 - **Bootstrap rank ranges** — the peer set is resampled with replacement 240 times under a fixed
   seed, the curve and offsets refitted, and the board repriced and re-ranked each time. Every row
-  carries its rank and value p10–p90 across resamples (median rank width 15 places), shown on its
+  carries its rank and value p10–p90 across resamples (median rank width 20 places), shown on its
   detail view.
-- **Category error table** — leave-one-out error by peer category, worst first (Lending and
-  Privacy are the weakest), so thin or noisy categories are disclosed instead of hidden.
+- **Category error table** — leave-one-out error by peer category, worst first (Privacy and
+  Lending are the weakest), so thin or noisy categories are disclosed instead of hidden.
 
 ### Peer-record odds and board value
 
 Each row shows peer-record odds: a fixed 50/50 blend of the cohort rate (share of same age-band,
-same-category protocols already recording a token, shrunk for thin cells) and fitted logistic odds
-(log TVL, listed age, 7d change, chain count, category; L2-shrunk). It describes this snapshot's
+same-category protocols already recording a token, shrunk with k=24 for thin cells) and fitted
+logistic odds (log TVL, listed age, 7d change, chain count, young/old and missing-change flags,
+Ethereum presence, category; L2-shrunk). Stacking and Platt calibration were tested with nested
+cross-validation and rejected — neither beat the plain blend out of fold. It describes this snapshot's
 peer record — it is not a probability that a protocol launches and it carries no date. Scored
-honestly 5-fold cross-validated: blend AUC 0.758 and Brier 0.200 against a 0.249 base rate, beating
-cohort alone (0.736 / 0.208) and logistic alone (0.740 / 0.208); a listing-order time split is
-printed too (0.580 / 0.233). The board's `implied_value_usd` is expected value — gross implied ×
-odds — and ranks by it, so the head of the board sits in a credible range (top row about $25.3M
-expected on $61.7M gross) while gross implied stays visible on every row and detail view.
+honestly 5-fold cross-validated: blend AUC 0.765 and Brier 0.197 against a 0.249 base rate, beating
+cohort alone (0.730 / 0.210) and logistic alone (0.752 / 0.204); a listing-order time split is
+printed too (0.568 / 0.230) — time-split odds remain weak and are disclosed, not hidden. The board's `implied_value_usd` is expected value — gross implied ×
+odds — and ranks by it, so the head of the board sits in a credible range (top row about $25.5M
+expected on $89.8M gross) while gross implied stays visible on every row and detail view.
 
 ## Farm plans and verdicts
 
@@ -116,7 +121,7 @@ The verdict is **two-gate costed**: break-even pool share (share of value that m
 wallets, an estimated count, for one wallet to cover sunk cost) is measured against expected value
 and against the calibrated low end as a downside guardrail. **Farm** if break-even needs ≤1.5% of
 expected value and ≤15% of the low end; **thin** if ≤4% of expected value; **skip** beyond —
-46 farm, 69 thin, 83 skip. Both shares print per row. Detail also prices the pro-rata slice
+31 farm, 84 thin, 83 skip. Both shares print per row. Detail also prices the pro-rata slice
 (deposit/TVL × 5% drop pool × expected value, minus sunk cost and 4% T-bill carry halved when the
 deposit earns) with net per hour and break-even drop share. A best-farmable-now strip surfaces the
 top farm/thin rows without hiding skip labels. Pool, wallet and carry figures are stated
@@ -127,8 +132,8 @@ assumptions; no airdrop yield is invented.
 The planner takes a capital budget and hours per week and greedily selects farm/thin rows by
 expected value per dollar-hour, never selecting a skip, respecting both caps deterministically:
 the same inputs always select the same set. At the default $5,000 and 3 hours/week it selects
-10 farms committing $5,000 of capital and 2.3 hours/week, with $391 of total sunk cost and a
-combined implied (expected) value of $66.2M (calibrated range $6.1M–$883.7M). Board implied
+10 farms committing $5,000 of capital and 2.3 hours/week, with $395 of total sunk cost and a
+combined implied (expected) value of $71.7M (calibrated range $5.1M–$1.01B). Board implied
 value is gross × peer-record odds, not a reward promise.
 
 Beside it, a what-if calculator works only from assumptions the reader supplies — an assumed
@@ -155,7 +160,7 @@ would just cover the row's sunk cost. Nothing in it is a protocol fact.
 - `dashboard/` — static page (`index.html`, `app.css`, `app.js`), renders with no network.
 - `vendor/makefun-board.ts` — make.fun's dossier library, copied byte-for-byte from the kit.
 - `screenshots/` — board, detail, filtered and method views of the dashboard as 1280×800 JPEGs;
-  the resulting `dossier.json` is about 630 KB.
+  the resulting `dossier.json` is about 600 KB.
 
 ## License
 

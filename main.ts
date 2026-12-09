@@ -50,7 +50,7 @@ writeFileSync(
     funnel: radar.funnel,
     model: {
       formula:
-        'gross implied = sqrt(linear curve x category offset x growth tilt x maturity tilt x quadratic curve); board implied_value_usd = gross implied x peer-record odds (50/50 cohort + logistic blend, expected value), ranked by it',
+        'gross implied = exp(0.75*ln(linear curve x category offset x growth tilt x maturity tilt) + 0.25*ln(quadratic curve x category offset^1.25)); board implied_value_usd = gross implied x peer-record odds (50/50 cohort k=24 + logistic blend, expected value), ranked by it',
       curve: radar.curve,
       curve_quad: radar.curve_quad,
       peer_count: radar.peer_count,
