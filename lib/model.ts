@@ -1,4 +1,4 @@
-// Launchscope model v3: peer-curve implied launch value from the sealed snapshot only.
+// Launchscope model v4: cohort-weighted implied launch value from the sealed snapshot only.
 //
 // Protocols that already record a token are never ranked; they are the peer
 // evidence. A log-log curve fitted on those peers (market cap against TVL,
@@ -57,11 +57,12 @@ export interface BoardRow {
   listed_at: string | null;
   age_days: number | null;
   watchlist: boolean;
-  implied_value_usd: number;
-  implied_low_usd: number;
-  implied_high_usd: number;
+  gross_implied_value_usd: number; // peer-priced value before cohort weighting
+  implied_value_usd: number; // board value: gross implied x cohort rate (expected value)
+  implied_low_usd: number; // shift-calibrated downside of the board value
+  implied_high_usd: number; // shift-calibrated upside of the board value
   cohort_rate: number; // snapshot cohort rate, not a launch probability
-  expected_value_usd: number; // implied x cohort rate
+  expected_value_usd: number; // same as implied_value_usd, named for planner/readers
   bootstrap: {
     rank_p10: number; // rank range when peers are resampled (seeded)
     rank_p90: number;
@@ -111,7 +112,10 @@ export interface ProofData {
     nominal_pct: number;
     calibration_peers: number;
     test_peers: number;
-    coverage_pct: number; // share of later-listed test peers inside the interval
+    coverage_before_pct: number; // uncalibrated p10-p90 interval on the blind half
+    coverage_pct: number; // after the rolling-origin widening factor, same blind half
+    calibration_factor: number; // log-interval widening chosen inside the calibration half only
+    nested_coverage_pct: number; // rolling-origin coverage inside the calibration half
     median_abs_log_error: number;
     split: string;
   };
@@ -129,7 +133,7 @@ export interface RadarData {
   board_size: number;
   peer_count: number;
   curve: { intercept: number; slope: number };
-  range: { low_multiplier: number; high_multiplier: number; coverage_pct: number };
+  range: { low_multiplier: number; high_multiplier: number; coverage_pct: number; nominal_pct: number; calibration_factor: number };
   funnel: Funnel;
   validation: ValidationRow[];
   proof: ProofData;
@@ -318,10 +322,14 @@ function leaveOneOut(
 const FINAL_OPTS: PredictOptions = { categoryOffset: true, growth: true, maturity: true };
 
 /**
- * Blind interval test: calibrate an 80% interval on the earlier-listed half
- * of the peers (leave-one-out residuals inside that half), then measure how
- * often the later-listed half — never used for fitting or calibration —
- * actually lands inside it. Coverage is measured, not asserted.
+ * Blind interval test with shift calibration. The earlier-listed half of the
+ * peers calibrates an 80% interval from its leave-one-out residuals; the
+ * later-listed half is tested without being used for fitting or calibration.
+ * Because later-listed peers are harder to price, the log interval is widened
+ * by a factor chosen by rolling-origin folds INSIDE the calibration half only
+ * (train on the first 32/40/48, test the next 16): the factor whose nested
+ * coverage is closest to the nominal 80%, ties to the smaller factor. The
+ * blind half then measures the calibrated interval honestly, before and after.
  */
 function blindInterval(peers: Protocol[], asOf: string): ProofData['blind_interval'] {
   const sorted = [...peers].sort((a, b) => {
@@ -332,18 +340,59 @@ function blindInterval(peers: Protocol[], asOf: string): ProofData['blind_interv
   const half = Math.floor(sorted.length / 2);
   const calibration = sorted.slice(0, half);
   const test = sorted.slice(half);
-  const calResiduals = [...leaveOneOut(calibration, asOf, FINAL_OPTS).residuals].sort((a, b) => a - b);
-  const lo = quantile(calResiduals, 0.1);
-  const hi = quantile(calResiduals, 0.9);
+  const widen = (residuals: number[], factor: number): [number, number] => {
+    const sortedRes = [...residuals].sort((a, b) => a - b);
+    const med = median(sortedRes);
+    return [
+      med + factor * (quantile(sortedRes, 0.1) - med),
+      med + factor * (quantile(sortedRes, 0.9) - med),
+    ];
+  };
+  // Rolling-origin folds inside the calibration half choose the factor; the
+  // blind half plays no part in the choice.
+  const folds: { train: Protocol[]; block: Protocol[] }[] = [];
+  for (const k of [32, 40, 48]) {
+    if (k + 16 <= calibration.length) folds.push({ train: calibration.slice(0, k), block: calibration.slice(k, k + 16) });
+  }
+  const foldData = folds.map((fold) => ({
+    residuals: leaveOneOut(fold.train, asOf, FINAL_OPTS).residuals,
+    blockResiduals: fold.block.map((p) => Math.log(p.mcap_usd! / predictPeer(p, fold.train, asOf, FINAL_OPTS))),
+  }));
+  let factor = 1;
+  let nestedCoverage = 0;
+  let bestGap = Number.POSITIVE_INFINITY;
+  for (let f = 1; f <= 2.001; f += 0.1) {
+    let hits = 0;
+    let total = 0;
+    for (const fold of foldData) {
+      const [lo, hi] = widen(fold.residuals, f);
+      hits += fold.blockResiduals.filter((r) => r >= lo && r <= hi).length;
+      total += fold.blockResiduals.length;
+    }
+    const coverage = total === 0 ? 0 : (hits / total) * 100;
+    const gap = Math.abs(coverage - 80);
+    if (gap < bestGap - 1e-9) {
+      bestGap = gap;
+      factor = round(f, 1);
+      nestedCoverage = coverage;
+    }
+  }
+  const calResiduals = leaveOneOut(calibration, asOf, FINAL_OPTS).residuals;
   const testResiduals = test.map((p) => Math.log(p.mcap_usd! / predictPeer(p, calibration, asOf, FINAL_OPTS)));
-  const inside = testResiduals.filter((r) => r >= lo && r <= hi).length;
+  const [loBefore, hiBefore] = widen(calResiduals, 1);
+  const [loAfter, hiAfter] = widen(calResiduals, factor);
+  const coverage = (lo: number, hi: number): number =>
+    round((testResiduals.filter((r) => r >= lo && r <= hi).length / test.length) * 100, 1);
   return {
     nominal_pct: 80,
     calibration_peers: calibration.length,
     test_peers: test.length,
-    coverage_pct: round((inside / test.length) * 100, 1),
+    coverage_before_pct: coverage(loBefore, hiBefore),
+    coverage_pct: coverage(loAfter, hiAfter),
+    calibration_factor: factor,
+    nested_coverage_pct: round(nestedCoverage, 1),
     median_abs_log_error: round(median(testResiduals.map(Math.abs)), 3),
-    split: 'earlier-listed half calibrates, later-listed half is tested blind',
+    split: 'earlier-listed half calibrates (rolling-origin factor), later-listed half is tested blind',
   };
 }
 
@@ -394,6 +443,7 @@ function bootstrapBoard(
   ranked: Protocol[],
   rows: BoardRow[],
   asOf: string,
+  cohortRate: (p: Protocol) => number,
 ): ProofData['bootstrap'] {
   const rand = mulberry32(BOOTSTRAP_SEED);
   const values: number[][] = ranked.map(() => []);
@@ -404,11 +454,13 @@ function bootstrapBoard(
     const offsets = categoryOffsets(sample, curve);
     const priced = ranked.map((p, i) => {
       const off = offsets.get(p.category ?? 'Uncategorised') ?? { offset: 0, peers: 0 };
+      // Board value is cohort-weighted, so bootstrap ranks expected value.
       const value =
         curveBase(curve, p.tvl_usd) *
         Math.exp(off.offset) *
         growthFactor(p) *
-        maturityFactor(ageDays(p, asOf));
+        maturityFactor(ageDays(p, asOf)) *
+        cohortRate(p);
       values[i]!.push(value);
       return { i, value, tvl: p.tvl_usd, slug: p.slug };
     });
@@ -495,11 +547,11 @@ function cohortRates(snapshot: Snapshot): (p: Protocol) => number {
 }
 
 // --- Farm verdict -----------------------------------------------------------
-// Costed at the low end of the value range. Capital is committed, not spent,
-// so the verdict compares sunk cost (gas, fees, lock-up) with a per-wallet
-// share of a hypothetical farmer pool: what share of the low-end launch
-// value would have to reach qualifying wallets, split across an estimated
-// wallet count, for one wallet to break even. Farm if a 5% pool covers it,
+// Costed at the low end of the expected-value range. Capital is committed,
+// not spent, so the verdict compares sunk cost (gas, fees, lock-up) with a
+// per-wallet share of a hypothetical farmer pool: what share of the low-end
+// expected value would have to reach qualifying wallets, split across an
+// estimated wallet count, for one wallet to break even. Farm if a 5% pool covers it,
 // thin up to 15%, skip beyond. The pool and wallet figures are stated
 // assumptions, not protocol facts; no airdrop yield is invented.
 
@@ -509,7 +561,7 @@ const capitalTier = (tvl: number): number =>
 const gasPerTx = (chain: string): number =>
   chain === 'Ethereum' ? 16 : chain === 'Bitcoin' ? 8 : 1;
 
-function farmVerdict(p: Protocol, lowValue: number, cohort: number, age: number | null): Verdict {
+function farmVerdict(p: Protocol, lowExpectedValue: number, age: number | null): Verdict {
   const capital = capitalTier(p.tvl_usd);
   const holdWeeks = age !== null && age > 730 ? 12 : age !== null && age < 365 ? 8 : 10;
   const transactions = holdWeeks + 6; // entry, weekly activity, top-ups, exit, claim
@@ -522,7 +574,7 @@ function farmVerdict(p: Protocol, lowValue: number, cohort: number, age: number 
       : 15;
   const sunk = gasTotal + fees + capital * 0.05 * (holdWeeks / 52);
   const wallets = Math.round(clamp(p.tvl_usd / 25_000, 400, 40_000));
-  const breakevenPoolShare = (sunk * wallets) / Math.max(lowValue * cohort, 1);
+  const breakevenPoolShare = (sunk * wallets) / Math.max(lowExpectedValue, 1);
   const weeklyHours = /dex|derivatives|options|synthetics|basis|chain|payments/i.test(cat)
     ? 0.5
     : /lending|cdp|collateral/i.test(cat)
@@ -540,7 +592,7 @@ function farmVerdict(p: Protocol, lowValue: number, cohort: number, age: number 
     hold_weeks: holdWeeks,
     wallets_est: wallets,
     breakeven_pool_share: round(breakevenPoolShare, 4),
-    reward_at_5pct_pool_usd: Math.round((0.05 * lowValue * cohort) / wallets),
+    reward_at_5pct_pool_usd: Math.round((0.05 * lowExpectedValue) / wallets),
     min_viable_capital_usd: Math.ceil(gasTotal / 0.03 / 50) * 50,
     weekly_hours: weeklyHours,
     setup_hours: 1,
@@ -647,9 +699,17 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     });
     if (spec.variant.includes('(final)')) finalResiduals = result.residuals;
   }
+  // Shift calibration: the same widening factor the blind test chooses inside
+  // the earlier-listed half is applied to the board's p20-p80 band, so the
+  // displayed range carries the measured distribution shift instead of
+  // pretending later protocols price like earlier ones.
+  const blind = blindInterval(peers, snapshot.as_of);
   const sortedResiduals = [...finalResiduals].sort((a, b) => a - b);
-  const lowMultiplier = Math.exp(quantile(sortedResiduals, RANGE_LOW_PCT));
-  const highMultiplier = Math.exp(quantile(sortedResiduals, RANGE_HIGH_PCT));
+  const residualMedian = median(sortedResiduals);
+  const widenLog = (logValue: number): number =>
+    residualMedian + blind.calibration_factor * (logValue - residualMedian);
+  const lowMultiplier = Math.exp(widenLog(quantile(sortedResiduals, RANGE_LOW_PCT)));
+  const highMultiplier = Math.exp(widenLog(quantile(sortedResiduals, RANGE_HIGH_PCT)));
   const coveragePct =
     (finalResiduals.filter((r) => r >= Math.log(lowMultiplier) && r <= Math.log(highMultiplier)).length /
       finalResiduals.length) *
@@ -689,10 +749,13 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     const off = offsets.get(p.category ?? 'Uncategorised') ?? { offset: 0, peers: 0 };
     const growth = growthFactor(p);
     const maturity = maturityFactor(age);
-    const implied = Math.max(1, Math.round(base * Math.exp(off.offset) * growth * maturity));
-    const low = Math.max(1, Math.round(implied * lowMultiplier));
+    const gross = Math.max(1, Math.round(base * Math.exp(off.offset) * growth * maturity));
     const cohort = cohortRate(p);
-    const verdict = farmVerdict(p, low, cohort, age);
+    // Board value is expected value: gross peer-priced value weighted by the
+    // snapshot cohort rate. Gross stays on the row so the weighting is visible.
+    const implied = Math.max(1, Math.round(gross * cohort));
+    const low = Math.max(1, Math.round(gross * cohort * lowMultiplier));
+    const verdict = farmVerdict(p, low, age);
     return {
       rank: 0,
       slug: p.slug,
@@ -704,11 +767,12 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       listed_at: p.listed_at,
       age_days: age,
       watchlist: watchlist.has(p.slug),
+      gross_implied_value_usd: gross,
       implied_value_usd: implied,
       implied_low_usd: low,
-      implied_high_usd: Math.round(implied * highMultiplier),
+      implied_high_usd: Math.max(implied + 1, Math.round(gross * cohort * highMultiplier)),
       cohort_rate: round(cohort, 4),
-      expected_value_usd: Math.round(implied * cohort),
+      expected_value_usd: implied,
       bootstrap: { rank_p10: 0, rank_p90: 0, value_p10_usd: implied, value_p90_usd: implied },
       verdict,
       model: {
@@ -732,8 +796,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   });
 
   const proof: ProofData = {
-    blind_interval: blindInterval(peers, snapshot.as_of),
-    bootstrap: bootstrapBoard(peers, rankedProtocols, rows, snapshot.as_of),
+    blind_interval: blind,
+    bootstrap: bootstrapBoard(peers, rankedProtocols, rows, snapshot.as_of, cohortRate),
     category_errors: categoryErrors(peers, finalResiduals),
   };
 
@@ -772,6 +836,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       low_multiplier: round(lowMultiplier, 4),
       high_multiplier: round(highMultiplier, 4),
       coverage_pct: round(coveragePct, 1),
+      nominal_pct: 60,
+      calibration_factor: blind.calibration_factor,
     },
     funnel,
     validation,
