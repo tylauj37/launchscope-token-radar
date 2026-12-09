@@ -1,4 +1,4 @@
-// Launchscope — token launch radar entry (Node 22, standard library only).
+// PreToken Ledger — token launch radar entry (Node 22, standard library only).
 //
 // Reads the sealed snapshot (--input <file|dir>, default /input/snapshot.json),
 // ranks the protocols that record no token with the peer-priced model in
@@ -24,7 +24,7 @@ function arg(name: string, fallback: string): string {
 const inputArg = arg('input', '/input');
 const inputFile = inputArg.endsWith('.json') ? inputArg : join(inputArg, 'snapshot.json');
 if (!existsSync(inputFile)) {
-  process.stderr.write(`launchscope: no snapshot at ${inputFile}; pass --input <snapshot.json|directory>\n`);
+  process.stderr.write(`pretoken-ledger: no snapshot at ${inputFile}; pass --input <snapshot.json|directory>\n`);
   process.exit(2);
 }
 const out = arg('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
@@ -37,7 +37,7 @@ const missing = snapshot.watchlist.filter((slug) => !covered.has(slug));
 const funnelSum = radar.funnel.ranked + radar.funnel.already_trading + radar.funnel.excluded;
 if (missing.length > 0 || board.length < 100 || funnelSum !== radar.funnel.total) {
   process.stderr.write(
-    `launchscope: board of ${board.length} rows misses watchlist ${missing.join(', ')}; funnel sums to ${funnelSum} of ${radar.funnel.total}\n`,
+    `pretoken-ledger: board of ${board.length} rows misses watchlist ${missing.join(', ')}; funnel sums to ${funnelSum} of ${radar.funnel.total}\n`,
   );
   process.exit(1);
 }
@@ -50,16 +50,17 @@ writeFileSync(
     funnel: radar.funnel,
     model: {
       formula:
-        'gross implied = exp(intercept + slope * ln(TVL)) x category offset x growth tilt x maturity tilt; board implied_value_usd = gross implied x cohort rate (expected value), ranked by it',
+        'gross implied = sqrt(linear curve x category offset x growth tilt x maturity tilt x quadratic curve); board implied_value_usd = gross implied x peer-record odds (50/50 cohort + logistic blend, expected value), ranked by it',
       curve: radar.curve,
+      curve_quad: radar.curve_quad,
       peer_count: radar.peer_count,
       range: radar.range,
       validation_leave_one_out: radar.validation,
       proof: radar.proof,
       planner:
         'dashboard planner selects farm/thin rows greedily by board implied (expected) value per dollar-hour under a capital budget and weekly-hours cap; what-if calculator uses explicit user assumptions only',
-      cohort_rate:
-        'share of same age-band and category protocols already recording a token in this snapshot, shrunk for thin cells; a cohort rate, not a launch probability',
+      odds_rate:
+        'fixed 50/50 blend of cohort rate (same age-band/category share already recording a token) and fitted logistic peer-record odds; scored 5-fold CV in proof.odds; not a launch probability',
       verdict_counts: radar.verdict_counts,
       verdict_rule:
         'farm if break-even pool share <=1.5% of expected value and <=15% of calibrated low end; thin if <=4% of expected value; skip beyond; both shares printed per row',
@@ -90,7 +91,7 @@ function copyFiles(from: string, to: string): string[] {
 const dash = copyFiles(join(here, 'dashboard'), join(out, 'dashboard'));
 const shots = copyFiles(join(here, 'screenshots'), join(out, 'screenshots'));
 if (shots.length < 3) {
-  process.stderr.write(`launchscope: screenshots/ holds ${shots.length}; hand in 3 (board, detail, filtered)\n`);
+  process.stderr.write(`pretoken-ledger: screenshots/ holds ${shots.length}; hand in 3 (board, detail, filtered)\n`);
   process.exit(1);
 }
 
@@ -105,7 +106,7 @@ writeFileSync(
 );
 
 process.stdout.write(
-  `launchscope: ${snapshot.protocols.length} protocols, ${radar.no_token_count} record no token, ` +
+  `pretoken-ledger: ${snapshot.protocols.length} protocols, ${radar.no_token_count} record no token, ` +
     `${board.length} ranked, watchlist ${snapshot.watchlist.length}/${snapshot.watchlist.length} covered\n` +
-    `launchscope: wrote board.json, data.js, dashboard/ (${dash.length} files), screenshots/ (${shots.length}) and dossier.json to ${out}\n`,
+    `pretoken-ledger: wrote board.json, data.js, dashboard/ (${dash.length} files), screenshots/ (${shots.length}) and dossier.json to ${out}\n`,
 );
