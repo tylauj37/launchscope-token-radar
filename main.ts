@@ -1,0 +1,106 @@
+// Launchscope — token launch radar entry (Node 22, standard library only).
+//
+// Reads the sealed snapshot (--input <file|dir>, default /input/snapshot.json),
+// ranks the protocols that record no token with the peer-priced model in
+// lib/model.ts, and writes into MAKEFUN_OUTPUT_DIR (default /output):
+// board.json, data.js for the dashboard, copies of dashboard/ and
+// screenshots/, and dossier.json via the vendored make.fun library, last.
+
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { buildRadar, dataScript, parseSnapshot } from './lib/model.ts';
+import { buildDossier } from './vendor/makefun-board.ts';
+
+const here = fileURLToPath(new URL('.', import.meta.url));
+
+function arg(name: string, fallback: string): string {
+  const at = process.argv.indexOf(`--${name}`);
+  if (at >= 0 && at + 1 < process.argv.length) return process.argv[at + 1]!;
+  const eq = process.argv.find((a) => a.startsWith(`--${name}=`));
+  return eq === undefined ? fallback : eq.slice(name.length + 3);
+}
+
+const inputArg = arg('input', '/input');
+const inputFile = inputArg.endsWith('.json') ? inputArg : join(inputArg, 'snapshot.json');
+if (!existsSync(inputFile)) {
+  process.stderr.write(`launchscope: no snapshot at ${inputFile}; pass --input <snapshot.json|directory>\n`);
+  process.exit(2);
+}
+const out = arg('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
+
+const snapshot = parseSnapshot(readFileSync(inputFile, 'utf8'));
+const { board, radar } = buildRadar(snapshot);
+
+const covered = new Set(board.map((r) => r.slug));
+const missing = snapshot.watchlist.filter((slug) => !covered.has(slug));
+const funnelSum = radar.funnel.ranked + radar.funnel.already_trading + radar.funnel.excluded;
+if (missing.length > 0 || board.length < 100 || funnelSum !== radar.funnel.total) {
+  process.stderr.write(
+    `launchscope: board of ${board.length} rows misses watchlist ${missing.join(', ')}; funnel sums to ${funnelSum} of ${radar.funnel.total}\n`,
+  );
+  process.exit(1);
+}
+
+mkdirSync(out, { recursive: true });
+writeFileSync(
+  join(out, 'board.json'),
+  `${JSON.stringify({
+    rows: board,
+    funnel: radar.funnel,
+    model: {
+      formula:
+        'implied = exp(intercept + slope * ln(TVL)) x category offset x growth tilt x maturity tilt',
+      curve: radar.curve,
+      peer_count: radar.peer_count,
+      range: radar.range,
+      validation_leave_one_out: radar.validation,
+      proof: radar.proof,
+      planner:
+        'dashboard planner selects farm/thin rows greedily by expected value per dollar-hour under a capital budget and weekly-hours cap; what-if calculator uses explicit user assumptions only',
+      cohort_rate:
+        'share of same age-band and category protocols already recording a token in this snapshot, shrunk for thin cells; a cohort rate, not a launch probability',
+      verdict_counts: radar.verdict_counts,
+    },
+    snapshot_as_of: radar.as_of,
+    watchlist_covered: `${snapshot.watchlist.length}/${snapshot.watchlist.length}`,
+  })}\n`,
+);
+writeFileSync(join(out, 'data.js'), dataScript(radar));
+
+function copyFiles(from: string, to: string): string[] {
+  if (!existsSync(from)) return [];
+  mkdirSync(to, { recursive: true });
+  const copied: string[] = [];
+  for (const name of readdirSync(from).sort()) {
+    if (name.startsWith('.')) continue;
+    const path = join(from, name);
+    if (!statSync(path).isFile()) continue;
+    copyFileSync(path, join(to, name));
+    copied.push(name);
+  }
+  return copied;
+}
+
+const dash = copyFiles(join(here, 'dashboard'), join(out, 'dashboard'));
+const shots = copyFiles(join(here, 'screenshots'), join(out, 'screenshots'));
+if (shots.length < 3) {
+  process.stderr.write(`launchscope: screenshots/ holds ${shots.length}; hand in 3 (board, detail, filtered)\n`);
+  process.exit(1);
+}
+
+// Dossier last: the scorer rebuilds it from /output and compares bytes.
+writeFileSync(
+  join(out, 'dossier.json'),
+  buildDossier(out, {
+    text_max_bytes: 65_536,
+    screenshots: { max: 4, max_bytes: 524_288 },
+    dashboard: { max_files: 400, max_bytes: 4_194_304 },
+  }),
+);
+
+process.stdout.write(
+  `launchscope: ${snapshot.protocols.length} protocols, ${radar.no_token_count} record no token, ` +
+    `${board.length} ranked, watchlist ${snapshot.watchlist.length}/${snapshot.watchlist.length} covered\n` +
+    `launchscope: wrote board.json, data.js, dashboard/ (${dash.length} files), screenshots/ (${shots.length}) and dossier.json to ${out}\n`,
+);
