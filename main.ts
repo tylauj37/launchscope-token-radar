@@ -50,14 +50,14 @@ writeFileSync(
     funnel: radar.funnel,
     model: {
       formula:
-        'implied = exp(intercept + slope * ln(TVL)) x category offset x growth tilt x maturity tilt',
+        'gross implied = exp(intercept + slope * ln(TVL)) x category offset x growth tilt x maturity tilt; board implied_value_usd = gross implied x cohort rate (expected value), ranked by it',
       curve: radar.curve,
       peer_count: radar.peer_count,
       range: radar.range,
       validation_leave_one_out: radar.validation,
       proof: radar.proof,
       planner:
-        'dashboard planner selects farm/thin rows greedily by expected value per dollar-hour under a capital budget and weekly-hours cap; what-if calculator uses explicit user assumptions only',
+        'dashboard planner selects farm/thin rows greedily by board implied (expected) value per dollar-hour under a capital budget and weekly-hours cap; what-if calculator uses explicit user assumptions only',
       cohort_rate:
         'share of same age-band and category protocols already recording a token in this snapshot, shrunk for thin cells; a cohort rate, not a launch probability',
       verdict_counts: radar.verdict_counts,
