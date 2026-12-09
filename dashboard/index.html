@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Launchscope — token launch radar</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <div class="mark" aria-hidden="true"><span></span></div>
+    <div>
+      <h1>Launchscope</h1>
+      <p>Pre-token protocols ranked by peer-priced implied launch value, with the proof on the page</p>
+    </div>
+  </div>
+  <div class="stats" id="stats"></div>
+</header>
+
+<div class="integrity" id="integrity" aria-label="Integrity checks recomputed in this page"></div>
+
+<nav class="tabs" aria-label="Views">
+  <button type="button" data-view="board" class="tab active">Pre-token board</button>
+  <button type="button" data-view="planner" class="tab">Planner · what-if</button>
+  <button type="button" data-view="peers" class="tab">Already trading · peer evidence</button>
+  <button type="button" data-view="model" class="tab">Method · funnel · validation</button>
+</nav>
+
+<section class="controls" id="controls">
+  <label class="search">Search
+    <input id="q" type="search" placeholder="Protocol, category or chain…" autocomplete="off">
+  </label>
+  <label>Category
+    <select id="cat"><option value="">All categories</option></select>
+  </label>
+  <label>Chain
+    <select id="chain"><option value="">All chains</option></select>
+  </label>
+  <label>Farm verdict
+    <select id="verdict">
+      <option value="">All verdicts</option>
+      <option value="farm">Farm</option>
+      <option value="thin">Thin</option>
+      <option value="skip">Skip</option>
+    </select>
+  </label>
+  <label>Sort by
+    <select id="sort">
+      <option value="rank">Rank · implied value</option>
+      <option value="ev">Expected value</option>
+      <option value="cohort">Cohort rate</option>
+      <option value="tvl">TVL</option>
+      <option value="growth">7d growth</option>
+      <option value="age">Age with no token</option>
+      <option value="name">Name</option>
+    </select>
+  </label>
+  <button type="button" id="watch" class="toggle" aria-pressed="false">Watchlist only</button>
+  <span class="count" id="count"></span>
+</section>
+
+<main>
+  <section id="boardView">
+    <div class="strip" id="strip" aria-label="Movers and planner summary"></div>
+    <div class="tablewrap">
+      <table>
+        <thead><tr>
+          <th class="num">Rank</th><th>Protocol</th><th>Category</th><th>Chains</th>
+          <th class="num">TVL</th><th class="num">7d</th><th class="num">Cohort</th>
+          <th class="num">Implied value · range</th><th class="num">Expected</th><th>Verdict</th>
+        </tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <p class="empty" id="empty" hidden>No protocol matches those filters. Clear the search or pick another category.</p>
+    </div>
+    <p class="foot">“Records no token” is what the sealed DefiLlama snapshot says — it is not proof a token does not exist.
+    Implied value is this entry's claim, priced from protocols whose token already trades; it does not predict a launch.
+    Cohort is the share of same-age, same-category protocols already recording a token in this snapshot — a cohort rate,
+    not a launch probability. Expected = implied × cohort. Verdicts are costed at the low end of the range.</p>
+  </section>
+
+  <section id="plannerView" hidden>
+    <div class="cards">
+      <article class="card">
+        <h2>Farm planner — budget and time in, a deterministic set out</h2>
+        <div class="planinputs">
+          <label>Capital budget ($)<input id="budget" type="number" min="0" step="250" value="5000"></label>
+          <label>Hours / week<input id="hours" type="number" min="0" step="0.5" value="3"></label>
+        </div>
+        <div id="planSummary"></div>
+        <p class="note">Greedy by expected value per dollar-hour among farm/thin verdicts only — skips are
+        never selected. Capital is committed, not spent; sunk cost is gas, fees and lock-up.
+        Expected value is implied × cohort rate, not a reward promise.</p>
+      </article>
+      <article class="card">
+        <h2>What-if calculator — your assumptions, labelled as such</h2>
+        <div class="planinputs">
+          <label>Protocol<select id="whatifRow"></select></label>
+          <label>Assumed reward pool ($)<input id="pool" type="number" min="0" step="50000" value="2500000"></label>
+          <label>Assumed qualifying deposits ($)<input id="qualifying" type="number" min="1" step="1000000" value="25000000"></label>
+          <label>Your deposit ($)<input id="yourDeposit" type="number" min="0" step="50" value="1000"></label>
+        </div>
+        <div id="whatifOut"></div>
+        <p class="note">Off by default in spirit: nothing here is a protocol fact. The pool and qualifying
+        deposits are numbers you supply; break-even cohort rate is the cohort rate at which the
+        cohort-weighted reward would just cover this row's sunk cost.</p>
+      </article>
+      <article class="card wide">
+        <h2>Selected farms</h2>
+        <div class="tablewrap plantable"><table>
+          <thead><tr><th class="num">Rank</th><th>Protocol</th><th>Verdict</th>
+          <th class="num">Capital</th><th class="num">Hours/wk</th><th class="num">Sunk cost</th>
+          <th class="num">Expected value</th><th class="num">EV range</th></tr></thead>
+          <tbody id="planRows"></tbody>
+        </table></div>
+      </article>
+    </div>
+  </section>
+
+  <section id="peerView" hidden>
+    <p class="lede">These protocols already record a token, so they are <strong>never ranked</strong>.
+    They are the peer evidence: the log-log curve fitted on their market caps against TVL prices the board above.</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>Protocol</th><th>Category</th><th>Chains</th><th class="num">TVL</th>
+      <th class="num">Market cap</th><th class="num">mcap ÷ TVL</th><th class="num">7d</th></tr></thead>
+      <tbody id="peerRows"></tbody>
+    </table></div>
+  </section>
+
+  <section id="modelView" hidden>
+    <div class="proofstrip" id="proofStrip" aria-label="Proof summary"></div>
+    <div class="cards">
+<article class="card">
+        <h2>Held-out validation — leave-one-out on the tokenized peers</h2>
+        <div id="validation"></div>
+        <p class="note">Each peer is priced from the other peers only. Error is |log(predicted ÷ actual market cap)|;
+        lower is better. Terms that fail held-out are shrunk or dropped, and the evidence stays on the page.</p>
+      </article>
+<article class="card">
+        <h2>Snapshot funnel — every protocol accounted for</h2>
+        <div id="funnel"></div>
+        <p class="note">Full rule-passing set, no top-N cut; wrapped/staked/bridged products excluded
+        with reasons. No protocol name is hardcoded.</p>
+      </article>
+<article class="card wide">
+        <h2>Proof depth — blind interval, bootstrap ranges, category errors</h2>
+        <div id="proofDetail"></div>
+        <p class="note">Blind test: the earlier-listed half of peers calibrates an 80% interval; the
+        later-listed half is tested without being used for fitting or calibration, so coverage below
+        80% is reported as measured. Bootstrap resamples the peer set with a fixed seed and re-ranks
+        the board; each detail view shows its rank range. Category errors are leave-one-out on peers.</p>
+      </article>
+<article class="card">
+        <h2>The formula</h2>
+        <p class="formula" id="formula"></p>
+        <ul>
+          <li><strong>Peer curve</strong> — log-log fit of market cap on TVL over the tokenized peers;
+          slope ≈0.52, so size is priced sub-linearly.</li>
+          <li><strong>Category offset</strong> — category peers' median residual, shrunk hard toward
+          zero (weight n/(n+24)); peer count disclosed per detail view.</li>
+          <li><strong>Growth / maturity tilts</strong> — deliberately small: larger terms fail the
+          held-out tests below; chain breadth was tested and dropped.</li>
+          <li><strong>Range</strong> — 20th–80th percentile of held-out residuals: measured, not asserted.</li>
+        </ul>
+      </article>
+<article class="card">
+        <h2>Farm verdicts, costed at the range low end</h2>
+        <div id="verdictSummary"></div>
+        <ul>
+          <li>Net cost = capital committed + gas + fees over the hold; sunk cost excludes the recoverable capital.</li>
+          <li>Break-even pool share = the share of low-end value that must reach qualifying wallets
+          (estimated count, cohort-weighted) for one wallet to cover sunk cost.</li>
+          <li><strong>Farm</strong> if a 5% pool covers it, <strong>thin</strong> up to 15%, <strong>skip</strong> beyond.
+          Pool and wallet figures are stated assumptions; no airdrop yield is invented.</li>
+        </ul>
+      </article>
+<article class="card">
+        <h2>Cohort rate and expected value</h2>
+        <ul>
+          <li>For each row: the share of protocols in the same age band and category that already record
+          a token in this snapshot, shrunk toward the age-band rate when the cell is thin.</li>
+          <li>It describes this snapshot's cohorts. It is <strong>not</strong> a probability that a protocol
+          launches, and it carries no date.</li>
+          <li>Expected value = implied value × cohort rate, shown beside the implied value so size and
+          cohort evidence can be weighed separately.</li>
+        </ul>
+      </article>
+<article class="card wide">
+        <h2>Category offsets and the peers behind them</h2>
+        <div id="catTable" class="catgrid"></div>
+      </article>
+      </div>
+  </section>
+</main>
+
+<aside id="detail" class="detail" hidden aria-label="Protocol detail">
+  <button type="button" id="closeDetail" class="close" aria-label="Close detail">×</button>
+  <div id="detailBody"></div>
+</aside>
+<div id="scrim" hidden></div>
+
+<script src="../data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
