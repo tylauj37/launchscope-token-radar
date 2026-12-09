@@ -58,7 +58,8 @@
     });
     var sample = data.rows[0];
     var recomputed = Math.exp(data.curve.intercept + data.curve.slope * Math.log(sample.tvl_usd)) *
-      sample.model.category_offset * sample.model.growth_factor * sample.model.maturity_factor;
+      sample.model.category_offset * sample.model.growth_factor * sample.model.maturity_factor *
+      sample.cohort_rate;
     var sampleOk = Math.abs(recomputed - sample.implied_value_usd) / sample.implied_value_usd < 0.01;
     function chip(label, ok) {
       return '<span class="chip ' + (ok ? 'pass' : 'fail') + '">' + esc(label) +
@@ -70,7 +71,7 @@
         covered === data.watchlist_slugs.length) +
       chip('funnel ' + f.ranked + ' + ' + f.already_trading + ' + ' + f.excluded + ' = ' + f.total, funnelOk) +
       chip('ranks 1–' + data.rows.length + ' ordered', ranksOk) +
-      chip('#1 recomputes from curve', sampleOk);
+      chip('#1 recomputes gross × cohort', sampleOk);
   })();
 
   // Filter options come from the board itself, so they can never drift.
@@ -134,8 +135,8 @@
       weekly: weekly,
       sunk: selected.reduce(function (a, r) { return a + r.verdict.sunk_cost_usd; }, 0),
       ev: selected.reduce(function (a, r) { return a + r.expected_value_usd; }, 0),
-      evLow: selected.reduce(function (a, r) { return a + r.implied_low_usd * r.cohort_rate; }, 0),
-      evHigh: selected.reduce(function (a, r) { return a + r.implied_high_usd * r.cohort_rate; }, 0),
+      evLow: selected.reduce(function (a, r) { return a + r.implied_low_usd; }, 0),
+      evHigh: selected.reduce(function (a, r) { return a + r.implied_high_usd; }, 0),
     };
   }
 
@@ -162,6 +163,28 @@
     $('openPlanner').addEventListener('click', function () { setView('planner'); });
   }
 
+  // Best farmable now: the board head is honest skips, so surface the top
+  // farm/thin rows by board value with verdict and net cost up front.
+  function renderFarmStrip() {
+    var best = data.rows
+      .filter(function (r) { return r.verdict.label !== 'skip'; })
+      .slice()
+      .sort(function (a, b) { return b.implied_value_usd - a.implied_value_usd; })
+      .slice(0, 4);
+    $('farmStrip').innerHTML =
+      '<span class="strip-label">Best farmable now</span>' +
+      best.map(function (r) {
+        return '<button type="button" class="mover farmable" data-slug="' + esc(r.slug) + '">' +
+          '#' + r.rank + ' ' + esc(r.name) + ' <b>' + money(r.implied_value_usd) + '</b> ' +
+          verdictBadge(r.verdict.label) + ' net $' + r.verdict.net_cost_usd.toLocaleString('en-US') +
+          '</button>';
+      }).join('') +
+      '';
+    Array.prototype.forEach.call($('farmStrip').querySelectorAll('.farmable'), function (b) {
+      b.addEventListener('click', function () { openDetail(b.getAttribute('data-slug')); });
+    });
+  }
+
   function renderPlanner() {
     var plan = planSelection(state.budget, state.hours);
     $('planSummary').innerHTML = '<div class="breakdown">' +
@@ -170,8 +193,8 @@
       ' / $' + state.budget.toLocaleString('en-US') + '</b></div>' +
       '<div><span>Weekly time / cap</span><b>' + plan.weekly.toFixed(2) + 'h / ' + state.hours + 'h</b></div>' +
       '<div><span>Total sunk cost (gas, fees, lock-up)</span><b>$' + plan.sunk.toLocaleString('en-US') + '</b></div>' +
-      '<div><span>Combined expected value (implied × cohort)</span><b>' + money(plan.ev) + '</b></div>' +
-      '<div><span>Combined EV range (low–high × cohort)</span><b>' + money(plan.evLow) +
+      '<div><span>Combined implied (expected) value</span><b>' + money(plan.ev) + '</b></div>' +
+      '<div><span>Combined implied range (calibrated low–high)</span><b>' + money(plan.evLow) +
       '–' + money(plan.evHigh) + '</b></div></div>';
     $('planRows').innerHTML = plan.rows.map(function (r) {
       return '<tr data-slug="' + esc(r.slug) + '" tabindex="0">' +
@@ -183,8 +206,8 @@
         '<td class="num">' + r.verdict.weekly_hours.toFixed(2) + 'h</td>' +
         '<td class="num">$' + r.verdict.sunk_cost_usd.toLocaleString('en-US') + '</td>' +
         '<td class="num value">' + money(r.expected_value_usd) + '</td>' +
-        '<td class="num">' + money(r.implied_low_usd * r.cohort_rate) + '–' +
-        money(r.implied_high_usd * r.cohort_rate) + '</td></tr>';
+        '<td class="num">' + money(r.implied_low_usd) + '–' +
+        money(r.implied_high_usd) + '</td></tr>';
     }).join('') ||
       '<tr><td colspan="8" class="empty">No farm/thin row fits that budget and time cap.</td></tr>';
     Array.prototype.forEach.call($('planRows').querySelectorAll('tr[data-slug]'), function (tr) {
@@ -242,7 +265,7 @@
     });
     var by = {
       rank: function (a, b) { return a.rank - b.rank; },
-      ev: function (a, b) { return b.expected_value_usd - a.expected_value_usd; },
+      ev: function (a, b) { return b.gross_implied_value_usd - a.gross_implied_value_usd; },
       cohort: function (a, b) { return b.cohort_rate - a.cohort_rate; },
       tvl: function (a, b) { return b.tvl_usd - a.tvl_usd; },
       growth: function (a, b) { return (b.change_7d || -999) - (a.change_7d || -999); },
@@ -269,7 +292,7 @@
         '<td class="num">' + Math.round(r.cohort_rate * 100) + '%</td>' +
         '<td class="num value">' + money(r.implied_value_usd) +
           '<span class="range">' + money(r.implied_low_usd) + '–' + money(r.implied_high_usd) + '</span></td>' +
-        '<td class="num">' + money(r.expected_value_usd) + '</td>' +
+        '<td class="num">' + money(r.gross_implied_value_usd) + '</td>' +
         '<td>' + verdictBadge(r.verdict.label) + '</td></tr>';
     }).join('');
     Array.prototype.forEach.call($('rows').querySelectorAll('tr'), function (tr) {
@@ -294,8 +317,8 @@
 
   function renderModel() {
     $('formula').textContent =
-      'implied = exp(' + data.curve.intercept.toFixed(3) + ' + ' + data.curve.slope.toFixed(3) +
-      ' × ln TVL) × category offset × growth tilt × maturity tilt';
+      'gross implied = exp(' + data.curve.intercept.toFixed(3) + ' + ' + data.curve.slope.toFixed(3) +
+      ' × ln TVL) × category offset × growth tilt × maturity tilt; board implied = gross × cohort rate';
     var f = data.funnel;
     $('funnel').innerHTML = '<div class="breakdown">' +
       '<div><span>Protocols in sealed snapshot</span><b>' + f.total + '</b></div>' +
@@ -317,9 +340,10 @@
           '<td class="num">' + v.within_2x_pct.toFixed(0) + '%</td>' +
           '<td>' + esc(v.decision) + '</td></tr>';
       }).join('') + '</tbody></table>' +
-      '<p class="note">Range multipliers from the final model’s held-out residuals: ×' +
-      data.range.low_multiplier.toFixed(2) + ' to ×' + data.range.high_multiplier.toFixed(2) +
-      ', containing ' + data.range.coverage_pct.toFixed(0) + '% of held-out peers by construction.</p>';
+      '<p class="note">Board range: p20–p80 of held-out residuals widened ×' +
+      data.range.calibration_factor.toFixed(1) + ' in log space (rolling-origin calibration), multipliers ×' +
+      data.range.low_multiplier.toFixed(3) + ' to ×' + data.range.high_multiplier.toFixed(2) +
+      ' on board value, containing ' + data.range.coverage_pct.toFixed(0) + '% of held-out peers.</p>';
     var vc = data.verdict_counts;
     $('verdictSummary').innerHTML = '<div class="breakdown">' +
       '<div><span>' + verdictBadge('farm') + ' break-even pool ≤ 5%</span><b>' + vc.farm + ' rows</b></div>' +
@@ -332,8 +356,9 @@
     var blind = proof.blind_interval;
     $('proofStrip').innerHTML =
       '<span class="strip-label">Proof</span>' +
-      '<span class="chip">blind 80% interval coverage <b>' + blind.coverage_pct.toFixed(1) + '%</b> on ' +
-      blind.test_peers + ' later-listed peers</span>' +
+      '<span class="chip">blind 80% coverage <b>' + blind.coverage_before_pct.toFixed(1) + '% → ' +
+      blind.coverage_pct.toFixed(1) + '%</b> after ×' + blind.calibration_factor.toFixed(1) +
+      ' calibration on ' + blind.test_peers + ' later-listed peers</span>' +
       '<span class="chip">bootstrap ' + proof.bootstrap.resamples + ' resamples · median rank width <b>' +
       proof.bootstrap.median_rank_width + '</b></span>' +
       '<span class="chip">worst category error <b>' + esc(proof.category_errors[0].category) + ' ' +
@@ -341,7 +366,12 @@
     $('proofDetail').innerHTML = '<div class="breakdown">' +
       '<div><span>Blind interval: ' + esc(blind.split) + '</span><b>' + blind.calibration_peers +
       ' calibrate / ' + blind.test_peers + ' tested</b></div>' +
-      '<div><span>Nominal 80% interval, measured blind coverage</span><b>' +
+      '<div><span>Nominal 80% interval, blind coverage before calibration</span><b>' +
+      blind.coverage_before_pct.toFixed(1) + '%</b></div>' +
+      '<div><span>Rolling-origin widening factor (nested coverage ' +
+      blind.nested_coverage_pct.toFixed(1) + '% inside calibration half)</span><b>×' +
+      blind.calibration_factor.toFixed(1) + ' in log space</b></div>' +
+      '<div><span>Calibrated interval, measured blind coverage</span><b>' +
       blind.coverage_pct.toFixed(1) + '%</b></div>' +
       '<div><span>Blind median |log error| (later-listed peers)</span><b>' +
       blind.median_abs_log_error.toFixed(3) + '</b></div>' +
@@ -364,7 +394,8 @@
     if (!r) return;
     var m = r.model;
     var v = r.verdict;
-    var recomputed = m.curve_base_usd * m.category_offset * m.growth_factor * m.maturity_factor;
+    var recomputedGross = m.curve_base_usd * m.category_offset * m.growth_factor * m.maturity_factor;
+    var recomputed = recomputedGross * r.cohort_rate;
     var recomputeOk = Math.abs(recomputed - r.implied_value_usd) / r.implied_value_usd < 0.01;
     var peers = data.peers.filter(function (p) { return p.category === r.category; }).slice(0, 3);
     $('detailBody').innerHTML =
@@ -374,7 +405,7 @@
       '<br>Records no token in the ' + esc(data.as_of) + ' snapshot' +
       (r.listed_at ? ' · tracked since ' + esc(r.listed_at) : ' · listing date not recorded') + '</p>' +
       '<div class="bigvalue">' + money(r.implied_value_usd) +
-      '<span>implied launch value · range ' + money(r.implied_low_usd) + '–' + money(r.implied_high_usd) + '</span></div>' +
+      '<span>implied (expected) launch value · calibrated range ' + money(r.implied_low_usd) + '–' + money(r.implied_high_usd) + '</span></div>' +
       '<div class="detailgrid"><div>' +
       '<div class="breakdown">' +
         '<div><span>TVL</span><b>' + money(r.tvl_usd) + '</b></div>' +
@@ -382,10 +413,11 @@
         '<div><span>Category offset (' + esc(r.category || 'global') + ', ' + m.peer_count + ' tokenized peer' + (m.peer_count === 1 ? '' : 's') + ' behind it)</span><b>× ' + m.category_offset.toFixed(3) + '</b></div>' +
         '<div><span>Growth tilt (7d ' + (r.change_7d === null ? 'not reported' : (r.change_7d > 0 ? '+' : '') + r.change_7d.toFixed(1) + '%') + ')</span><b>× ' + m.growth_factor.toFixed(3) + '</b></div>' +
         '<div><span>Maturity tilt (age ' + age(r.age_days) + ')</span><b>× ' + m.maturity_factor.toFixed(3) + '</b></div>' +
+        '<div><span>Gross implied (peer-priced, before cohort)</span><b>' + money(r.gross_implied_value_usd) + '</b></div>' +
+        '<div><span>Cohort rate (same age band &amp; category already record a token)</span><b>' + Math.round(r.cohort_rate * 100) + '%</b></div>' +
+        '<div><span>Board implied = gross × cohort (expected value)</span><b>' + money(r.implied_value_usd) + '</b></div>' +
         '<div><span>Breakdown recomputes to board value</span><b class="' + (recomputeOk ? 'up' : 'down') + '">' +
           money(Math.round(recomputed)) + ' ' + (recomputeOk ? 'PASS' : 'FAIL') + '</b></div>' +
-        '<div><span>Cohort rate (same age band &amp; category already record a token)</span><b>' + Math.round(r.cohort_rate * 100) + '%</b></div>' +
-        '<div><span>Expected value (implied × cohort)</span><b>' + money(r.expected_value_usd) + '</b></div>' +
         '<div><span>Bootstrap rank range (peer resampling, p10–p90)</span><b>#' + r.bootstrap.rank_p10 +
           '–#' + r.bootstrap.rank_p90 + ' · value ' + money(r.bootstrap.value_p10_usd) + '–' +
           money(r.bootstrap.value_p90_usd) + '</b></div>' +
@@ -475,6 +507,7 @@
   });
 
   renderStrip();
+  renderFarmStrip();
   renderBoard();
   renderPlanner();
   renderWhatif();

@@ -158,3 +158,8 @@ tbody td{padding:5px 9px}
 .strip-plan{white-space:nowrap;font-size:12.5px}
 #plannerView .card{padding:12px 14px}
 #plannerView .breakdown div{padding:3px 0}
+
+/* v4: best-farmable strip */
+.farmstrip{flex-wrap:wrap;overflow:visible}
+.farmable .verdict{padding:0 7px;font-size:10.5px}
+.tablewrap{max-height:calc(100vh - 390px)}

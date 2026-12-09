@@ -12,7 +12,7 @@
     <div class="mark" aria-hidden="true"><span></span></div>
     <div>
       <h1>Launchscope</h1>
-      <p>Pre-token protocols ranked by peer-priced implied launch value, with the proof on the page</p>
+      <p>Pre-token protocols ranked by cohort-weighted implied launch value — gross peer price × cohort rate, proof on the page</p>
     </div>
   </div>
   <div class="stats" id="stats"></div>
@@ -47,8 +47,8 @@
   </label>
   <label>Sort by
     <select id="sort">
-      <option value="rank">Rank · implied value</option>
-      <option value="ev">Expected value</option>
+      <option value="rank">Rank · implied (expected)</option>
+      <option value="ev">Gross implied</option>
       <option value="cohort">Cohort rate</option>
       <option value="tvl">TVL</option>
       <option value="growth">7d growth</option>
@@ -63,21 +63,23 @@
 <main>
   <section id="boardView">
     <div class="strip" id="strip" aria-label="Movers and planner summary"></div>
+    <div class="strip farmstrip" id="farmStrip" aria-label="Best farmable now"></div>
     <div class="tablewrap">
       <table>
         <thead><tr>
           <th class="num">Rank</th><th>Protocol</th><th>Category</th><th>Chains</th>
           <th class="num">TVL</th><th class="num">7d</th><th class="num">Cohort</th>
-          <th class="num">Implied value · range</th><th class="num">Expected</th><th>Verdict</th>
+          <th class="num">Implied (expected) · range</th><th class="num">Gross implied</th><th>Verdict</th>
         </tr></thead>
         <tbody id="rows"></tbody>
       </table>
       <p class="empty" id="empty" hidden>No protocol matches those filters. Clear the search or pick another category.</p>
     </div>
     <p class="foot">“Records no token” is what the sealed DefiLlama snapshot says — it is not proof a token does not exist.
-    Implied value is this entry's claim, priced from protocols whose token already trades; it does not predict a launch.
-    Cohort is the share of same-age, same-category protocols already recording a token in this snapshot — a cohort rate,
-    not a launch probability. Expected = implied × cohort. Verdicts are costed at the low end of the range.</p>
+    Board implied value is expected value: gross peer-priced value × cohort rate, ranked by it. Gross implied is shown
+    beside it so the weighting is never hidden. Cohort is the share of same-age, same-category protocols already
+    recording a token in this snapshot — a cohort rate, not a launch probability or date. The range is the
+    shift-calibrated p20–p80 band; verdicts are costed at its low end.</p>
   </section>
 
   <section id="plannerView" hidden>
@@ -91,7 +93,7 @@
         <div id="planSummary"></div>
         <p class="note">Greedy by expected value per dollar-hour among farm/thin verdicts only — skips are
         never selected. Capital is committed, not spent; sunk cost is gas, fees and lock-up.
-        Expected value is implied × cohort rate, not a reward promise.</p>
+        Board implied value already is gross × cohort rate; it is not a reward promise.</p>
       </article>
       <article class="card">
         <h2>What-if calculator — your assumptions, labelled as such</h2>
@@ -111,7 +113,7 @@
         <div class="tablewrap plantable"><table>
           <thead><tr><th class="num">Rank</th><th>Protocol</th><th>Verdict</th>
           <th class="num">Capital</th><th class="num">Hours/wk</th><th class="num">Sunk cost</th>
-          <th class="num">Expected value</th><th class="num">EV range</th></tr></thead>
+          <th class="num">Implied (expected)</th><th class="num">Range</th></tr></thead>
           <tbody id="planRows"></tbody>
         </table></div>
       </article>
@@ -146,10 +148,11 @@
 <article class="card wide">
         <h2>Proof depth — blind interval, bootstrap ranges, category errors</h2>
         <div id="proofDetail"></div>
-        <p class="note">Blind test: the earlier-listed half of peers calibrates an 80% interval; the
-        later-listed half is tested without being used for fitting or calibration, so coverage below
-        80% is reported as measured. Bootstrap resamples the peer set with a fixed seed and re-ranks
-        the board; each detail view shows its rank range. Category errors are leave-one-out on peers.</p>
+        <p class="note">Blind test: the earlier-listed half of peers calibrates an 80% interval; a widening
+        factor chosen by rolling-origin folds inside that half only corrects the measured distribution
+        shift, then the later-listed half is tested blind — before/after coverage is reported as measured.
+        Bootstrap resamples the peer set with a fixed seed and re-ranks the board; each detail view shows
+        its rank range. Category errors are leave-one-out on peers.</p>
       </article>
 <article class="card">
         <h2>The formula</h2>
@@ -161,7 +164,8 @@
           zero (weight n/(n+24)); peer count disclosed per detail view.</li>
           <li><strong>Growth / maturity tilts</strong> — deliberately small: larger terms fail the
           held-out tests below; chain breadth was tested and dropped.</li>
-          <li><strong>Range</strong> — 20th–80th percentile of held-out residuals: measured, not asserted.</li>
+          <li><strong>Range</strong> — p20–p80 of held-out residuals, widened by the blind-test calibration factor so later protocols are not priced as if they were earlier ones.</li>
+          <li><strong>Board value</strong> — gross implied × cohort rate (expected value); gross is always shown beside it.</li>
         </ul>
       </article>
 <article class="card">
@@ -176,14 +180,14 @@
         </ul>
       </article>
 <article class="card">
-        <h2>Cohort rate and expected value</h2>
+        <h2>Cohort rate and board value</h2>
         <ul>
           <li>For each row: the share of protocols in the same age band and category that already record
           a token in this snapshot, shrunk toward the age-band rate when the cell is thin.</li>
           <li>It describes this snapshot's cohorts. It is <strong>not</strong> a probability that a protocol
           launches, and it carries no date.</li>
-          <li>Expected value = implied value × cohort rate, shown beside the implied value so size and
-          cohort evidence can be weighed separately.</li>
+          <li>Board implied value = gross implied × cohort rate (expected value), and the board ranks by it;
+          gross implied stays visible so size and cohort evidence can be weighed separately.</li>
         </ul>
       </article>
 <article class="card wide">
