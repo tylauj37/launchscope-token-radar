@@ -1,4 +1,4 @@
-// Launchscope model v4: cohort-weighted implied launch value from the sealed snapshot only.
+// Launchscope model v5: cohort-weighted implied launch value from the sealed snapshot only.
 //
 // Protocols that already record a token are never ranked; they are the peer
 // evidence. A log-log curve fitted on those peers (market cap against TVL,
@@ -39,8 +39,10 @@ export interface Verdict {
   sunk_cost_usd: number; // gas + fees + capital lock-up cost; capital itself is recoverable in principle
   hold_weeks: number;
   wallets_est: number; // estimated qualifying wallets the pool would split across
-  breakeven_pool_share: number; // share of low-end value that must reach farmers to cover sunk cost
-  reward_at_5pct_pool_usd: number;
+  breakeven_pool_share: number; // share of calibrated low-end value that must reach farmers to cover sunk cost
+  breakeven_pool_share_ev: number; // same share measured against expected (board) value
+  reward_at_5pct_pool_usd: number; // per-wallet reward if pool is 5% of low end
+  reward_at_5pct_pool_ev_usd: number; // per-wallet reward if pool is 5% of expected value
   min_viable_capital_usd: number; // capital at which total gas is 3% of capital
   weekly_hours: number; // recurring time the plan asks for, for the planner
   setup_hours: number; // one-off setup time in week one
@@ -59,8 +61,10 @@ export interface BoardRow {
   watchlist: boolean;
   gross_implied_value_usd: number; // peer-priced value before cohort weighting
   implied_value_usd: number; // board value: gross implied x cohort rate (expected value)
-  implied_low_usd: number; // shift-calibrated downside of the board value
-  implied_high_usd: number; // shift-calibrated upside of the board value
+  implied_low_usd: number; // shift-calibrated downside of the board value (p20, widened)
+  implied_high_usd: number; // shift-calibrated upside of the board value (p80, widened)
+  band_low_usd: number; // inner band shown on the board (p35, same widening)
+  band_high_usd: number; // inner band shown on the board (p65, same widening)
   cohort_rate: number; // snapshot cohort rate, not a launch probability
   expected_value_usd: number; // same as implied_value_usd, named for planner/readers
   bootstrap: {
@@ -70,6 +74,7 @@ export interface BoardRow {
     value_p90_usd: number;
   };
   verdict: Verdict;
+  nearest_peer: { name: string; tvl_usd: number; mcap_usd: number; ratio: number; same_category: boolean };
   model: {
     curve_base_usd: number;
     category_offset: number; // multiplier
@@ -120,7 +125,17 @@ export interface ProofData {
     split: string;
   };
   bootstrap: { resamples: number; seed: number; median_rank_width: number };
+  walk_forward: { folds: number; median_abs_log_error: number; flat_median_abs_log_error: number; note: string };
+  cohort_brier: { brier: number; base_brier: number; auc: number; n: number; note: string };
   category_errors: { category: string; peers: number; median_abs_log_error: number; within_2x_pct: number }[];
+}
+
+export interface NearMiss {
+  slug: string;
+  name: string;
+  category: string | null;
+  tvl_usd: number;
+  reason: string; // exact exclusion reason; these are audited, never ranked
 }
 
 export interface RadarData {
@@ -133,7 +148,14 @@ export interface RadarData {
   board_size: number;
   peer_count: number;
   curve: { intercept: number; slope: number };
-  range: { low_multiplier: number; high_multiplier: number; coverage_pct: number; nominal_pct: number; calibration_factor: number };
+  range: {
+    low_multiplier: number; high_multiplier: number; coverage_pct: number; nominal_pct: number;
+    calibration_factor: number;
+    inner_low_multiplier: number; inner_high_multiplier: number;
+    inner_coverage_pct: number; inner_nominal_pct: number;
+  };
+  near_misses: NearMiss[]; // largest excluded protocols, with reasons
+  scatter: { peers: [number, number][]; ranked: [number, number][] }; // log10 TVL vs log10 mcap / gross
   funnel: Funnel;
   validation: ValidationRow[];
   proof: ProofData;
@@ -157,10 +179,14 @@ const EXCLUDED_CATEGORIES = new Map<string, string>([
   ['Cross Chain Bridge', 'bridge product'],
   ['Liquid Staking', 'liquid staking / restaking product'],
   ['Liquid Restaking', 'liquid staking / restaking product'],
+  ['Restaking', 'liquid staking / restaking product'],
+  ['Staking Pool', 'liquid staking / restaking product'],
   ['Restaked BTC', 'wrapped / anchored BTC product'],
   ['Anchor BTC', 'wrapped / anchored BTC product'],
   ['Decentralized BTC', 'wrapped / anchored BTC product'],
   ['CEX', 'centralised exchange'],
+  ['Stablecoin Wrapper', 'wrapped product'],
+  ['OTC Marketplace', 'exchange product'],
 ]);
 const EXCHANGE_PREFIXES = ['binance', 'coinbase', 'bybit', 'kraken', 'bitget', 'okx', 'bitfinex', 'gemini'];
 
@@ -193,14 +219,54 @@ function recordsNoToken(p: Protocol): boolean {
   return p.mcap_usd === null && p.gecko_id === null && p.symbol === null;
 }
 
+const VERSION_SUFFIX = /\s(v\d+(\.\d+)?|\d+\.\d+)$/i;
+const familyKey = (name: string): string => name.trim().toLowerCase().replace(VERSION_SUFFIX, '');
+
+/**
+ * Version-suffix audit. A version suffix alone does not make a product a
+ * restatement of a traded token: the family is checked against the whole
+ * snapshot. If a same-family protocol already records a token, every version
+ * is a versioned pool of a traded protocol and stays out. If the family
+ * records no token, the largest version is the protocol and ranks; smaller
+ * versions are superseded duplicates whose TVL would double-count.
+ */
+function versionedVerdicts(snapshot: Snapshot): Map<string, string | null> {
+  const tokenFamilies = new Set<string>();
+  for (const p of snapshot.protocols) {
+    if (!recordsNoToken(p)) tokenFamilies.add(familyKey(p.name));
+  }
+  const groups = new Map<string, Protocol[]>();
+  for (const p of snapshot.protocols) {
+    if (recordsNoToken(p) && VERSION_SUFFIX.test(p.name.trim())) {
+      const key = familyKey(p.name);
+      groups.set(key, [...(groups.get(key) ?? []), p]);
+    }
+  }
+  const verdicts = new Map<string, string | null>();
+  for (const [key, group] of groups) {
+    const sorted = [...group].sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : 1));
+    sorted.forEach((p, i) => {
+      verdicts.set(
+        p.slug,
+        tokenFamilies.has(key)
+          ? 'versioned pool of a traded protocol'
+          : i === 0
+            ? null
+            : 'superseded version — family already ranked',
+      );
+    });
+  }
+  return verdicts;
+}
+
 /** Why a no-token protocol is set aside, or null if it is rankable. */
-function exclusionReason(p: Protocol): string | null {
+function exclusionReason(p: Protocol, versioned: Map<string, string | null>): string | null {
   if (p.category !== null && EXCLUDED_CATEGORIES.has(p.category)) {
     return EXCLUDED_CATEGORIES.get(p.category)!;
   }
   const name = p.name.toLowerCase();
   if (/\b(wrapped|staked|staking)\b/.test(name)) return 'wrapped / staked in the name';
-  if (/\s(v\d+(\.\d+)?|\d+\.\d+)$/i.test(p.name.trim())) return 'versioned pool of a traded protocol';
+  if (VERSION_SUFFIX.test(p.name.trim())) return versioned.has(p.slug) ? versioned.get(p.slug)! : 'versioned pool of a traded protocol';
   if (EXCHANGE_PREFIXES.some((prefix) => name.startsWith(prefix))) return 'exchange product';
   return null;
 }
@@ -246,6 +312,31 @@ function fitCurve(peers: Protocol[]): Curve {
   return { intercept: my - slope * mx, slope };
 }
 
+/** Huber-robust refit of the same log-log curve (IRLS, deterministic). */
+function fitCurveHuber(peers: Protocol[]): Curve {
+  let curve = fitCurve(peers);
+  const xs = peers.map((p) => Math.log(p.tvl_usd));
+  const ys = peers.map((p) => Math.log(p.mcap_usd!));
+  for (let iter = 0; iter < 25; iter++) {
+    const residuals = ys.map((y, i) => y - (curve.intercept + curve.slope * xs[i]!));
+    const sigma = Math.max(1.4826 * median(residuals.map(Math.abs)), 0.05);
+    const delta = 1.345 * sigma;
+    const w = residuals.map((r) => Math.min(1, delta / Math.max(Math.abs(r), 1e-9)));
+    const sw = w.reduce((a, b) => a + b, 0);
+    const mx = xs.reduce((a, x, i) => a + w[i]! * x, 0) / sw;
+    const my = ys.reduce((a, y, i) => a + w[i]! * y, 0) / sw;
+    let sxy = 0;
+    let sxx = 0;
+    for (let i = 0; i < xs.length; i++) {
+      sxy += w[i]! * (xs[i]! - mx) * (ys[i]! - my);
+      sxx += w[i]! * (xs[i]! - mx) ** 2;
+    }
+    const slope = sxy / (sxx + 1);
+    curve = { intercept: my - slope * mx, slope };
+  }
+  return curve;
+}
+
 const curveBase = (curve: Curve, tvl: number): number =>
   Math.exp(curve.intercept + curve.slope * Math.log(Math.max(tvl, 1)));
 
@@ -275,6 +366,8 @@ const maturityFactor = (age: number | null): number =>
 
 interface PredictOptions {
   flat?: boolean;
+  huber?: boolean;
+  placebo?: boolean;
   categoryOffset?: boolean;
   growth?: boolean;
   maturity?: boolean;
@@ -287,8 +380,14 @@ function predictPeer(p: Protocol, train: Protocol[], asOf: string, opts: Predict
     const ratios = train.map((o) => clamp(o.mcap_usd! / o.tvl_usd, 0.005, 5));
     return p.tvl_usd * median(ratios);
   }
-  const curve = fitCurve(train);
+  const curve = opts.huber ? fitCurveHuber(train) : fitCurve(train);
   let value = curveBase(curve, p.tvl_usd);
+  if (opts.placebo) {
+    // Noise control: a deterministic pseudo-random tilt keyed only to the slug.
+    let h = 0x811c9dc5;
+    for (const ch of p.slug) { h ^= ch.charCodeAt(0); h = Math.imul(h, 0x01000193); }
+    value *= 1 + 0.3 * (((h >>> 0) % 1000) / 1000 - 0.5);
+  }
   if (opts.categoryOffset) {
     const off = categoryOffsets(train, curve).get(p.category ?? 'Uncategorised');
     if (off) value *= Math.exp(off.offset);
@@ -417,6 +516,69 @@ function categoryErrors(
     .sort((a, b) => b.median_abs_log_error - a.median_abs_log_error || (a.category < b.category ? -1 : 1));
 }
 
+/** Expanding-window walk-forward: train on earlier-listed peers, price the next block. */
+function walkForward(peers: Protocol[], asOf: string): ProofData['walk_forward'] {
+  const sorted = [...peers].sort((a, b) => {
+    const la = a.listed_at ?? '9999-99-99';
+    const lb = b.listed_at ?? '9999-99-99';
+    return la < lb ? -1 : la > lb ? 1 : a.slug < b.slug ? -1 : 1;
+  });
+  const errors: number[] = [];
+  const flatErrors: number[] = [];
+  let folds = 0;
+  for (const k of [48, 72, 96]) {
+    if (k + 16 > sorted.length) continue;
+    folds++;
+    const train = sorted.slice(0, k);
+    for (const p of sorted.slice(k, k + 16)) {
+      errors.push(Math.abs(Math.log(p.mcap_usd! / predictPeer(p, train, asOf, FINAL_OPTS))));
+      flatErrors.push(Math.abs(Math.log(p.mcap_usd! / predictPeer(p, train, asOf, { flat: true }))));
+    }
+  }
+  return {
+    folds,
+    median_abs_log_error: round(median(errors), 3),
+    flat_median_abs_log_error: round(median(flatErrors), 3),
+    note: 'expanding window over listing order: train 48/72/96 earlier peers, price next 16',
+  };
+}
+
+/**
+ * Cohort-rate quality, 5-fold cross-validated: rates are built on four
+ * fifths of the snapshot (deterministic slug-hash folds) and scored on the
+ * held-out fifth — AUC and Brier against the base rate. Lower Brier and
+ * higher AUC are better.
+ */
+function cohortBrier(snapshot: Snapshot): ProofData['cohort_brier'] {
+  const foldOf = (p: Protocol): number => {
+    let h = 0;
+    for (const ch of p.slug) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    return h % 5;
+  };
+  const scored: { rate: number; y: number; base: number }[] = [];
+  for (let f = 0; f < 5; f++) {
+    const train = snapshot.protocols.filter((p) => foldOf(p) !== f);
+    const rateOf = cohortRates({ ...snapshot, protocols: train });
+    const base = train.filter((p) => !recordsNoToken(p)).length / train.length;
+    for (const p of snapshot.protocols.filter((q) => foldOf(q) === f)) {
+      scored.push({ rate: rateOf(p), y: recordsNoToken(p) ? 0 : 1, base });
+    }
+  }
+  const pos = scored.filter((x) => x.y === 1);
+  const neg = scored.filter((x) => x.y === 0);
+  let wins = 0;
+  for (const a of pos) for (const b of neg) wins += a.rate > b.rate ? 1 : a.rate === b.rate ? 0.5 : 0;
+  const mean = (f: (x: (typeof scored)[number]) => number): number =>
+    scored.reduce((a, x) => a + f(x), 0) / scored.length;
+  return {
+    brier: round(mean((x) => (x.rate - x.y) ** 2), 4),
+    base_brier: round(mean((x) => (x.base - x.y) ** 2), 4),
+    auc: round(wins / Math.max(pos.length * neg.length, 1), 3),
+    n: scored.length,
+    note: 'cohort rates 5-fold cross-validated (slug-hash folds), AUC and Brier vs base rate',
+  };
+}
+
 const BOOTSTRAP_RESAMPLES = 240;
 const BOOTSTRAP_SEED = 20261114;
 
@@ -540,19 +702,22 @@ function cohortRates(snapshot: Snapshot): (p: Protocol) => number {
       const ct = categoryTotals.get(cat) ?? { n: 0, token: 0 };
       return (ct.token + COHORT_SHRINK_K * globalRate) / (ct.n + COHORT_SHRINK_K);
     }
-    const prior = bandTotals[band]!.token / bandTotals[band]!.n;
+    const prior = bandTotals[band]!.n > 0 ? bandTotals[band]!.token / bandTotals[band]!.n : globalRate;
     const cell = cells.get(`${band}|${cat}`) ?? { n: 0, token: 0 };
     return (cell.token + COHORT_SHRINK_K * prior) / (cell.n + COHORT_SHRINK_K);
   };
 }
 
 // --- Farm verdict -----------------------------------------------------------
-// Costed at the low end of the expected-value range. Capital is committed,
-// not spent, so the verdict compares sunk cost (gas, fees, lock-up) with a
-// per-wallet share of a hypothetical farmer pool: what share of the low-end
-// expected value would have to reach qualifying wallets, split across an
-// estimated wallet count, for one wallet to break even. Farm if a 5% pool covers it,
-// thin up to 15%, skip beyond. The pool and wallet figures are stated
+// Two-gate costing. Capital is committed, not spent, so the verdict compares
+// sunk cost (gas, fees, lock-up) with a per-wallet share of a hypothetical
+// farmer pool, measured two ways: against expected (board) value and against
+// the calibrated low end as a downside guardrail. Farm only if break-even
+// needs at most 1.5% of expected value AND at most 15% of the low end; thin
+// if it needs at most 4% of expected value but fails a farm gate; skip
+// beyond. Costing only at the widened low end (v4) marked almost everything
+// skip; costing only at expected value would mark almost everything farm.
+// Both shares are printed per row. Pool and wallet figures are stated
 // assumptions, not protocol facts; no airdrop yield is invented.
 
 const capitalTier = (tvl: number): number =>
@@ -561,7 +726,7 @@ const capitalTier = (tvl: number): number =>
 const gasPerTx = (chain: string): number =>
   chain === 'Ethereum' ? 16 : chain === 'Bitcoin' ? 8 : 1;
 
-function farmVerdict(p: Protocol, lowExpectedValue: number, age: number | null): Verdict {
+function farmVerdict(p: Protocol, expectedValue: number, lowExpectedValue: number, age: number | null): Verdict {
   const capital = capitalTier(p.tvl_usd);
   const holdWeeks = age !== null && age > 730 ? 12 : age !== null && age < 365 ? 8 : 10;
   const transactions = holdWeeks + 6; // entry, weekly activity, top-ups, exit, claim
@@ -575,6 +740,7 @@ function farmVerdict(p: Protocol, lowExpectedValue: number, age: number | null):
   const sunk = gasTotal + fees + capital * 0.05 * (holdWeeks / 52);
   const wallets = Math.round(clamp(p.tvl_usd / 25_000, 400, 40_000));
   const breakevenPoolShare = (sunk * wallets) / Math.max(lowExpectedValue, 1);
+  const breakevenPoolShareEv = (sunk * wallets) / Math.max(expectedValue, 1);
   const weeklyHours = /dex|derivatives|options|synthetics|basis|chain|payments/i.test(cat)
     ? 0.5
     : /lending|cdp|collateral/i.test(cat)
@@ -583,7 +749,12 @@ function farmVerdict(p: Protocol, lowExpectedValue: number, age: number | null):
         ? 0.2
         : 0.35;
   return {
-    label: breakevenPoolShare <= 0.05 ? 'farm' : breakevenPoolShare <= 0.15 ? 'thin' : 'skip',
+    label:
+      breakevenPoolShareEv <= 0.015 && breakevenPoolShare <= 0.15
+        ? 'farm'
+        : breakevenPoolShareEv <= 0.04
+          ? 'thin'
+          : 'skip',
     capital_usd: capital,
     gas_total_usd: Math.round(gasTotal),
     fees_usd: fees,
@@ -592,7 +763,9 @@ function farmVerdict(p: Protocol, lowExpectedValue: number, age: number | null):
     hold_weeks: holdWeeks,
     wallets_est: wallets,
     breakeven_pool_share: round(breakevenPoolShare, 4),
+    breakeven_pool_share_ev: round(breakevenPoolShareEv, 4),
     reward_at_5pct_pool_usd: Math.round((0.05 * lowExpectedValue) / wallets),
+    reward_at_5pct_pool_ev_usd: Math.round((0.05 * expectedValue) / wallets),
     min_viable_capital_usd: Math.ceil(gasTotal / 0.03 / 50) * 50,
     weekly_hours: weeklyHours,
     setup_hours: 1,
@@ -616,6 +789,8 @@ export function farmPlan(p: Protocol, verdict: Verdict): string[] {
   const review = `Re-check TVL, 7d change and any points or eligibility announcement every two weeks; cost $0, time 10 minutes per check.`;
   const exit = `Set an exit rule now: withdraw if TVL falls 35% from ${money(p.tvl_usd)} or terms change; cost ${gas} to exit, time 15 minutes.`;
   const caveat = `Treat this as research, not a promise: the snapshot does not verify eligibility or that a token will launch; cost $0, time 5 minutes to note it.`;
+  const midcheck = `At week ${Math.ceil(weeks / 2)}, re-read the terms and confirm the position still qualifies under any updated rules; cost $0, time 15 minutes.`;
+  const claimprep = `Prepare claim readiness: keep the wallet funded for a claim transaction and bookmark official channels only; cost ${gas} reserved, time 10 minutes.`;
 
   let core: string[];
   if (/dex|derivatives|options|synthetics|basis/i.test(cat)) {
@@ -649,7 +824,7 @@ export function farmPlan(p: Protocol, verdict: Verdict): string[] {
       `Avoid splitting across many wallets: one aged, consistent account is the credible signal; cost $0, time 5 minutes to note the plan.`,
     ];
   }
-  return [open, fund, ...core, review, exit, caveat].slice(0, 8);
+  return [open, fund, ...core, midcheck, review, claimprep, exit, caveat].slice(0, 10);
 }
 
 export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: RadarData } {
@@ -685,6 +860,16 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       opts: { categoryOffset: true, growth: true, maturity: true, breadth: true },
       decision: 'dropped — worse',
     },
+    {
+      variant: 'Huber curve + final terms (tournament)',
+      opts: { categoryOffset: true, growth: true, maturity: true, huber: true },
+      decision: 'tournament',
+    },
+    {
+      variant: '+ placebo noise tilt (control)',
+      opts: { categoryOffset: true, growth: true, maturity: true, placebo: true },
+      decision: 'rejected — noise control',
+    },
   ];
   const validation: ValidationRow[] = [];
   let finalResiduals: number[] = [];
@@ -699,6 +884,12 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     });
     if (spec.variant.includes('(final)')) finalResiduals = result.residuals;
   }
+  const finalRow = validation.find((v) => v.variant.includes('(final)'))!;
+  const huberRow = validation.find((v) => v.variant.startsWith('Huber'))!;
+  huberRow.decision =
+    huberRow.median_abs_log_error < finalRow.median_abs_log_error
+      ? 'wins LOO — see method note'
+      : 'tested — OLS kept';
   // Shift calibration: the same widening factor the blind test chooses inside
   // the earlier-listed half is applied to the board's p20-p80 band, so the
   // displayed range carries the measured distribution shift instead of
@@ -714,6 +905,17 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     (finalResiduals.filter((r) => r >= Math.log(lowMultiplier) && r <= Math.log(highMultiplier)).length /
       finalResiduals.length) *
     100;
+  // Inner band for the board: p35-p65 of the same residuals, same widening,
+  // with its own measured held-out coverage. The calibrated p20-p80 range
+  // stays on every detail view; neither band hides the other.
+  const innerLowMultiplier = Math.exp(widenLog(quantile(sortedResiduals, 0.35)));
+  const innerHighMultiplier = Math.exp(widenLog(quantile(sortedResiduals, 0.65)));
+  const innerCoveragePct =
+    (finalResiduals.filter(
+      (r) => r >= Math.log(innerLowMultiplier) && r <= Math.log(innerHighMultiplier),
+    ).length /
+      finalResiduals.length) *
+    100;
 
   const cohortRate = cohortRates(snapshot);
 
@@ -722,6 +924,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   let alreadyTrading = 0;
   const excludedCounts = new Map<string, number>();
   const rankedProtocols: Protocol[] = [];
+  const excludedProtocols: { p: Protocol; reason: string }[] = [];
+  const versioned = versionedVerdicts(snapshot);
   for (const p of snapshot.protocols) {
     if (!recordsNoToken(p)) {
       alreadyTrading++;
@@ -729,10 +933,21 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     }
     // The watchlist is a floor: its members are ranked even if a product
     // filter below would otherwise set them aside.
-    const reason = watchlist.has(p.slug) ? null : exclusionReason(p);
+    const reason = watchlist.has(p.slug) ? null : exclusionReason(p, versioned);
     if (reason === null) rankedProtocols.push(p);
-    else excludedCounts.set(reason, (excludedCounts.get(reason) ?? 0) + 1);
+    else {
+      excludedCounts.set(reason, (excludedCounts.get(reason) ?? 0) + 1);
+      excludedProtocols.push({ p, reason });
+    }
   }
+  // Near-miss audit: the largest excluded protocols with their exact reason,
+  // so a strict board reads as audited exclusion, not missing coverage.
+  const nearMisses: NearMiss[] = excludedProtocols
+    .sort((a, b) => b.p.tvl_usd - a.p.tvl_usd || (a.p.slug < b.p.slug ? -1 : 1))
+    .slice(0, 12)
+    .map(({ p, reason }) => ({
+      slug: p.slug, name: p.name, category: p.category, tvl_usd: p.tvl_usd, reason,
+    }));
   const funnel: Funnel = {
     total: snapshot.protocols.length,
     already_trading: alreadyTrading,
@@ -755,7 +970,10 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     // snapshot cohort rate. Gross stays on the row so the weighting is visible.
     const implied = Math.max(1, Math.round(gross * cohort));
     const low = Math.max(1, Math.round(gross * cohort * lowMultiplier));
-    const verdict = farmVerdict(p, low, age);
+    const verdict = farmVerdict(p, implied, low, age);
+    const nearest = peers.reduce((best, q) =>
+      Math.abs(Math.log(q.tvl_usd / p.tvl_usd)) < Math.abs(Math.log(best.tvl_usd / p.tvl_usd)) ? q : best,
+    );
     return {
       rank: 0,
       slug: p.slug,
@@ -771,10 +989,19 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       implied_value_usd: implied,
       implied_low_usd: low,
       implied_high_usd: Math.max(implied + 1, Math.round(gross * cohort * highMultiplier)),
+      band_low_usd: Math.max(1, Math.round(gross * cohort * innerLowMultiplier)),
+      band_high_usd: Math.max(implied + 1, Math.round(gross * cohort * innerHighMultiplier)),
       cohort_rate: round(cohort, 4),
       expected_value_usd: implied,
       bootstrap: { rank_p10: 0, rank_p90: 0, value_p10_usd: implied, value_p90_usd: implied },
       verdict,
+      nearest_peer: {
+        name: nearest.name,
+        tvl_usd: nearest.tvl_usd,
+        mcap_usd: nearest.mcap_usd!,
+        ratio: round(nearest.mcap_usd! / nearest.tvl_usd, 4),
+        same_category: nearest.category === p.category,
+      },
       model: {
         curve_base_usd: Math.round(base),
         category_offset: round(Math.exp(off.offset), 4),
@@ -798,6 +1025,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const proof: ProofData = {
     blind_interval: blind,
     bootstrap: bootstrapBoard(peers, rankedProtocols, rows, snapshot.as_of, cohortRate),
+    walk_forward: walkForward(peers, snapshot.as_of),
+    cohort_brier: cohortBrier(snapshot),
     category_errors: categoryErrors(peers, finalResiduals),
   };
 
@@ -838,6 +1067,15 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       coverage_pct: round(coveragePct, 1),
       nominal_pct: 60,
       calibration_factor: blind.calibration_factor,
+      inner_low_multiplier: round(innerLowMultiplier, 4),
+      inner_high_multiplier: round(innerHighMultiplier, 4),
+      inner_coverage_pct: round(innerCoveragePct, 1),
+      inner_nominal_pct: 30,
+    },
+    near_misses: nearMisses,
+    scatter: {
+      peers: peers.map((p) => [round(Math.log10(p.tvl_usd), 3), round(Math.log10(p.mcap_usd!), 3)] as [number, number]),
+      ranked: rows.map((r) => [round(Math.log10(r.tvl_usd), 3), round(Math.log10(r.gross_implied_value_usd), 3)] as [number, number]),
     },
     funnel,
     validation,
