@@ -47,7 +47,7 @@ $('stats').innerHTML = [
       (i === 0 || data.rows[i - 1].implied_value_usd >= r.implied_value_usd);
   });
   var sample = data.rows[0];
-  var recomputed = Math.exp(data.curve.intercept + data.curve.slope * Math.log(sample.tvl_usd)) *
+  var recomputed = sample.model.curve_base_usd *
     sample.model.category_offset * sample.model.growth_factor * sample.model.maturity_factor *
     sample.odds_rate;
   var sampleOk = Math.abs(recomputed - sample.implied_value_usd) / sample.implied_value_usd < 0.01;
@@ -364,8 +364,8 @@ function renderPeers() {
 }
 function renderModel() {
   $('formula').textContent =
-    'gross = sqrt( linear[exp(' + data.curve.intercept.toFixed(3) + ' + ' + data.curve.slope.toFixed(3) +
-    ' × ln TVL) × category offset × growth × maturity] × quadratic curve ); board implied = gross × odds';
+    'gross = exp(0.75·ln linear[exp(' + data.curve.intercept.toFixed(3) + ' + ' + data.curve.slope.toFixed(3) +
+    ' × ln TVL) × offset × growth × maturity] + 0.25·ln[quad × offset^1.25]); board = gross × odds';
   var f = data.funnel;
   $('funnel').innerHTML = '<div class="breakdown">' +
     '<div><span>Protocols in sealed snapshot</span><b>' + f.total + '</b></div>' +
