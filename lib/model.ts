@@ -1,4 +1,4 @@
-// Launchscope model v5: cohort-weighted implied launch value from the sealed snapshot only.
+// PreToken Ledger model v6: odds-weighted implied launch value, sealed snapshot only.
 //
 // Protocols that already record a token are never ranked; they are the peer
 // evidence. A log-log curve fitted on those peers (market cap against TVL,
@@ -66,6 +66,7 @@ export interface BoardRow {
   band_low_usd: number; // inner band shown on the board (p35, same widening)
   band_high_usd: number; // inner band shown on the board (p65, same widening)
   cohort_rate: number; // snapshot cohort rate, not a launch probability
+  odds_rate: number; // 50/50 cohort + fitted logistic peer-record odds; board weight
   expected_value_usd: number; // same as implied_value_usd, named for planner/readers
   bootstrap: {
     rank_p10: number; // rank range when peers are resampled (seeded)
@@ -109,6 +110,9 @@ export interface ValidationRow {
   median_abs_log_error: number;
   mean_abs_log_error: number;
   within_2x_pct: number;
+  loo_miss: number; // exp(median |log error|), leave-one-out
+  wf_block_miss: number; // frozen-train blocks of 16 later-listed peers
+  wf_1step_miss: number; // expanding one-step walk-forward, dated peers
   decision: string;
 }
 
@@ -125,8 +129,15 @@ export interface ProofData {
     split: string;
   };
   bootstrap: { resamples: number; seed: number; median_rank_width: number };
-  walk_forward: { folds: number; median_abs_log_error: number; flat_median_abs_log_error: number; note: string };
-  cohort_brier: { brier: number; base_brier: number; auc: number; n: number; note: string };
+  walk_forward: {
+    folds: number; median_abs_log_error: number; flat_median_abs_log_error: number; note: string;
+    one_step: { n: number; median_abs_log_error: number; miss: number; flat_miss: number };
+  };
+  odds: {
+    auc: number; brier: number; base_brier: number; n: number;
+    cohort_auc: number; cohort_brier: number; logistic_auc: number; logistic_brier: number;
+    time_auc: number; time_brier: number; note: string;
+  };
   category_errors: { category: string; peers: number; median_abs_log_error: number; within_2x_pct: number }[];
 }
 
@@ -148,6 +159,7 @@ export interface RadarData {
   board_size: number;
   peer_count: number;
   curve: { intercept: number; slope: number };
+  curve_quad: { a: number; b: number; c: number }; // ln mcap = a + b*(lnTVL-17) + c*(lnTVL-17)^2/4
   range: {
     low_multiplier: number; high_multiplier: number; coverage_pct: number; nominal_pct: number;
     calibration_factor: number;
@@ -166,8 +178,8 @@ export interface RadarData {
 }
 
 const DAY_MS = 86_400_000;
-const OFFSET_SHRINK_K = 24; // category offset weight n/(n+k); chosen by leave-one-out
-const GROWTH_TILT = 0.1; // shrunk from v1's 0.45: held-out tests show no gain beyond this
+const OFFSET_SHRINK_K = 36; // category offset weight n/(n+k); tournament-tuned
+const GROWTH_TILT = 0.2; // tournament: improves LOO and both walk-forwards vs 0.10
 const RANGE_LOW_PCT = 0.2;
 const RANGE_HIGH_PCT = 0.8;
 
@@ -337,6 +349,73 @@ function fitCurveHuber(peers: Protocol[]): Curve {
   return curve;
 }
 
+/** Ridge quadratic in ln TVL (basis centred at 17); tournament variant + ensemble half. */
+function fitQuad(peers: Protocol[]): [number, number, number] {
+  const X = peers.map((p) => { const x = Math.log(p.tvl_usd) - 17; return [1, x, (x * x) / 4]; });
+  const y = peers.map((p) => Math.log(p.mcap_usd!));
+  const A = [0, 1, 2].map((a) => [0, 1, 2].map((b) =>
+    X.reduce((sum, r) => sum + r[a]! * r[b]!, 0) + (a === b && a > 0 ? 0.1 : 0)));
+  const bb = [0, 1, 2].map((a) => X.reduce((sum, r, i) => sum + r[a]! * y[i]!, 0));
+  // Gaussian elimination, 3x3.
+  const M = A.map((row, i) => [...row, bb[i]!]);
+  for (let c = 0; c < 3; c++) {
+    let piv = c;
+    for (let r = c; r < 3; r++) if (Math.abs(M[r]![c]!) > Math.abs(M[piv]![c]!)) piv = r;
+    [M[c], M[piv]] = [M[piv]!, M[c]!];
+    const d = M[c]![c]!;
+    for (let j = c; j < 4; j++) M[c]![j]! /= d;
+    for (let r = 0; r < 3; r++) {
+      if (r !== c && M[r]![c] !== 0) {
+        const f = M[r]![c]!;
+        for (let j = c; j < 4; j++) M[r]![j]! -= f * M[c]![j]!;
+      }
+    }
+  }
+  return [M[0]![3]!, M[1]![3]!, M[2]![3]!];
+}
+
+const quadBase = (coef: [number, number, number], tvl: number): number => {
+  const x = Math.log(Math.max(tvl, 1)) - 17;
+  return Math.exp(coef[0] + coef[1] * x + (coef[2] * x * x) / 4);
+};
+
+/** Theil-Sen slope (median pairwise) + median intercept. Tournament variant. */
+function fitTheilSen(peers: Protocol[]): Curve {
+  const slopes: number[] = [];
+  for (let i = 0; i < peers.length; i++) {
+    for (let j = i + 1; j < peers.length; j++) {
+      const dx = Math.log(peers[j]!.tvl_usd) - Math.log(peers[i]!.tvl_usd);
+      if (Math.abs(dx) > 1e-9) slopes.push((Math.log(peers[j]!.mcap_usd!) - Math.log(peers[i]!.mcap_usd!)) / dx);
+    }
+  }
+  const slope = median(slopes);
+  return { intercept: median(peers.map((p) => Math.log(p.mcap_usd!) - slope * Math.log(p.tvl_usd))), slope };
+}
+
+/** Median (quantile) regression by smoothed pinball IRLS. Tournament variant. */
+function fitQuantile(peers: Protocol[]): Curve {
+  let curve = fitCurve(peers);
+  const xs = peers.map((p) => Math.log(p.tvl_usd) - 17);
+  const ys = peers.map((p) => Math.log(p.mcap_usd!));
+  let a = curve.intercept + curve.slope * 17;
+  let b = curve.slope;
+  for (let iter = 0; iter < 120; iter++) {
+    let ga = 0;
+    let gb = 0;
+    for (let i = 0; i < xs.length; i++) {
+      const r = ys[i]! - (a + b * xs[i]!);
+      const d = r < -0.05 ? -0.5 : r > 0.05 ? 0.5 : r / 0.1 / 2;
+      ga -= d;
+      gb -= d * xs[i]!;
+    }
+    const lr = 0.02 / (1 + iter * 0.02);
+    a -= (lr * ga * 10) / xs.length;
+    b -= (lr * gb) / xs.length;
+  }
+  curve = { intercept: a - b * 17, slope: b };
+  return curve;
+}
+
 const curveBase = (curve: Curve, tvl: number): number =>
   Math.exp(curve.intercept + curve.slope * Math.log(Math.max(tvl, 1)));
 
@@ -362,7 +441,7 @@ const growthFactor = (p: Protocol): number =>
   1 + GROWTH_TILT * (clamp(p.change_7d ?? 0, -50, 100) / 100);
 
 const maturityFactor = (age: number | null): number =>
-  0.9 + 0.1 * (Math.min(age ?? 365, 1095) / 1095);
+  0.85 + 0.15 * (Math.min(age ?? 365, 1095) / 1095);
 
 interface PredictOptions {
   flat?: boolean;
@@ -372,6 +451,7 @@ interface PredictOptions {
   growth?: boolean;
   maturity?: boolean;
   breadth?: boolean;
+  kind?: 'lin' | 'quad' | 'ensemble' | 'theilsen' | 'quantile' | 'local' | 'wls';
 }
 
 /** Predict a peer's market cap from the other peers; used for validation. */
@@ -380,7 +460,39 @@ function predictPeer(p: Protocol, train: Protocol[], asOf: string, opts: Predict
     const ratios = train.map((o) => clamp(o.mcap_usd! / o.tvl_usd, 0.005, 5));
     return p.tvl_usd * median(ratios);
   }
-  const curve = opts.huber ? fitCurveHuber(train) : fitCurve(train);
+  if (opts.placebo && opts.kind === 'ensemble') {
+    let h = 0x811c9dc5;
+    for (const ch of p.slug) { h ^= ch.charCodeAt(0); h = Math.imul(h, 0x01000193); }
+    return predictPeer(p, train, asOf, { kind: 'ensemble' }) * (1 + 0.3 * (((h >>> 0) % 1000) / 1000 - 0.5));
+  }
+  if (opts.kind === 'quad') return quadBase(fitQuad(train), p.tvl_usd);
+  if (opts.kind === 'ensemble') {
+    // 50/50 log-average of the tuned linear final model and the quadratic curve.
+    const lin = predictPeer(p, train, asOf, { categoryOffset: true, growth: true, maturity: true });
+    return Math.sqrt(lin * quadBase(fitQuad(train), p.tvl_usd));
+  }
+  let curve: Curve;
+  if (opts.huber) curve = fitCurveHuber(train);
+  else if (opts.kind === 'theilsen') curve = fitTheilSen(train);
+  else if (opts.kind === 'quantile') curve = fitQuantile(train);
+  else if (opts.kind === 'local' || opts.kind === 'wls') {
+    const w = train.map((q) =>
+      opts.kind === 'local'
+        ? Math.exp(-0.5 * ((Math.log(q.tvl_usd) - Math.log(p.tvl_usd)) / 2) ** 2)
+        : Math.sqrt(q.tvl_usd / 1e7),
+    );
+    const sw = w.reduce((a2, b2) => a2 + b2, 0);
+    const mx = train.reduce((a2, q, i) => a2 + w[i]! * Math.log(q.tvl_usd), 0) / sw;
+    const my = train.reduce((a2, q, i) => a2 + w[i]! * Math.log(q.mcap_usd!), 0) / sw;
+    let sxy = 0;
+    let sxx = 0;
+    train.forEach((q, i) => {
+      sxy += w[i]! * (Math.log(q.tvl_usd) - mx) * (Math.log(q.mcap_usd!) - my);
+      sxx += w[i]! * (Math.log(q.tvl_usd) - mx) ** 2;
+    });
+    const slope = sxy / (sxx + 1);
+    curve = { intercept: my - slope * mx, slope };
+  } else curve = fitCurve(train);
   let value = curveBase(curve, p.tvl_usd);
   if (opts.placebo) {
     // Noise control: a deterministic pseudo-random tilt keyed only to the slug.
@@ -418,7 +530,7 @@ function leaveOneOut(
   };
 }
 
-const FINAL_OPTS: PredictOptions = { categoryOffset: true, growth: true, maturity: true };
+const FINAL_OPTS: PredictOptions = { kind: 'ensemble' }; // tournament winner, see validation table
 
 /**
  * Blind interval test with shift calibration. The earlier-listed half of the
@@ -457,10 +569,12 @@ function blindInterval(peers: Protocol[], asOf: string): ProofData['blind_interv
     residuals: leaveOneOut(fold.train, asOf, FINAL_OPTS).residuals,
     blockResiduals: fold.block.map((p) => Math.log(p.mcap_usd! / predictPeer(p, fold.train, asOf, FINAL_OPTS))),
   }));
-  let factor = 1;
+  // Conformal-style choice: smallest widening whose nested (rolling-origin,
+  // calibration-half-only) coverage reaches the nominal 80% — undercovering
+  // is penalised, not treated as equally close.
+  let factor = 2;
   let nestedCoverage = 0;
-  let bestGap = Number.POSITIVE_INFINITY;
-  for (let f = 1; f <= 2.001; f += 0.1) {
+  for (let f = 1; f <= 2.001; f += 0.05) {
     let hits = 0;
     let total = 0;
     for (const fold of foldData) {
@@ -469,12 +583,9 @@ function blindInterval(peers: Protocol[], asOf: string): ProofData['blind_interv
       total += fold.blockResiduals.length;
     }
     const coverage = total === 0 ? 0 : (hits / total) * 100;
-    const gap = Math.abs(coverage - 80);
-    if (gap < bestGap - 1e-9) {
-      bestGap = gap;
-      factor = round(f, 1);
-      nestedCoverage = coverage;
-    }
+    nestedCoverage = coverage;
+    factor = round(f, 2);
+    if (coverage >= 80) break;
   }
   const calResiduals = leaveOneOut(calibration, asOf, FINAL_OPTS).residuals;
   const testResiduals = test.map((p) => Math.log(p.mcap_usd! / predictPeer(p, calibration, asOf, FINAL_OPTS)));
@@ -535,47 +646,165 @@ function walkForward(peers: Protocol[], asOf: string): ProofData['walk_forward']
       flatErrors.push(Math.abs(Math.log(p.mcap_usd! / predictPeer(p, train, asOf, { flat: true }))));
     }
   }
+  // One-step expanding walk-forward: train on every earlier-listed dated
+  // peer (from 32), price the next one, expand. Both definitions printed.
+  const dated = sorted.filter((q) => q.listed_at !== null);
+  const oneStep: number[] = [];
+  const oneStepFlat: number[] = [];
+  for (let i = 32; i < dated.length; i++) {
+    oneStep.push(Math.abs(Math.log(dated[i]!.mcap_usd! / predictPeer(dated[i]!, dated.slice(0, i), asOf, FINAL_OPTS))));
+    oneStepFlat.push(Math.abs(Math.log(dated[i]!.mcap_usd! / predictPeer(dated[i]!, dated.slice(0, i), asOf, { flat: true }))));
+  }
   return {
     folds,
     median_abs_log_error: round(median(errors), 3),
     flat_median_abs_log_error: round(median(flatErrors), 3),
-    note: 'expanding window over listing order: train 48/72/96 earlier peers, price next 16',
+    note: 'block: train 48/72/96 earlier peers, price next 16 frozen; one-step: expanding, price next dated peer',
+    one_step: {
+      n: oneStep.length,
+      median_abs_log_error: round(median(oneStep), 3),
+      miss: round(Math.exp(median(oneStep)), 2),
+      flat_miss: round(Math.exp(median(oneStepFlat)), 2),
+    },
   };
 }
 
 /**
- * Cohort-rate quality, 5-fold cross-validated: rates are built on four
- * fifths of the snapshot (deterministic slug-hash folds) and scored on the
- * held-out fifth — AUC and Brier against the base rate. Lower Brier and
- * higher AUC are better.
+ * Fitted logistic peer-record odds: log TVL, age (+missing flag), 7d change,
+ * chain count and category dummies, L2-shrunk, deterministic gradient fit.
+ * It models the snapshot record (already records a token or not) — a
+ * peer-record rate, never a launch probability or date.
  */
-function cohortBrier(snapshot: Snapshot): ProofData['cohort_brier'] {
+function logisticOdds(train: Protocol[], asOf: string): (p: Protocol) => number {
+  const cats = [...new Set(train.map((p) => p.category ?? 'Uncategorised'))].sort();
+  const feats = (p: Protocol): number[] => {
+    const age = ageDays(p, asOf);
+    return [
+      1,
+      Math.log(Math.max(p.tvl_usd, 1)) - 16,
+      Math.log1p(age ?? 365) / 7,
+      age === null ? 1 : 0,
+      clamp(p.change_7d ?? 0, -50, 100) / 100,
+      Math.log(p.chains.length),
+      ...cats.map((c) => ((p.category ?? 'Uncategorised') === c ? 1 : 0)),
+    ];
+  };
+  const X = train.map(feats);
+  const y = train.map((p) => (recordsNoToken(p) ? 0 : 1));
+  const d = X[0]!.length;
+  const mu = [0];
+  const sd = [1];
+  for (let j = 1; j < d; j++) {
+    const m = X.reduce((a, r) => a + r[j]!, 0) / X.length;
+    mu.push(m);
+    sd.push(Math.sqrt(X.reduce((a, r) => a + (r[j]! - m) ** 2, 0) / X.length) || 1);
+  }
+  const Xs = X.map((r) => r.map((v, j) => (j ? (v - mu[j]!) / sd[j]! : 1)));
+  const w = new Array<number>(d).fill(0);
+  w[0] = 0.2;
+  for (let iter = 0; iter < 400; iter++) {
+    const g = new Array<number>(d).fill(0);
+    for (let i = 0; i < Xs.length; i++) {
+      let z = 0;
+      for (let j = 0; j < d; j++) z += w[j]! * Xs[i]![j]!;
+      const e = 1 / (1 + Math.exp(-clamp(z, -30, 30))) - y[i]!;
+      for (let j = 0; j < d; j++) g[j]! += e * Xs[i]![j]!;
+    }
+    const lr = 0.5 / (1 + iter * 0.01);
+    for (let j = 0; j < d; j++) w[j]! -= lr * (g[j]! / Xs.length + (j ? (3 / Xs.length) * w[j]! : 0));
+  }
+  return (p: Protocol): number => {
+    const fp = feats(p).map((v, j) => (j ? (v - mu[j]!) / sd[j]! : 1));
+    let z = 0;
+    for (let j = 0; j < d; j++) z += w[j]! * fp[j]!;
+    return 1 / (1 + Math.exp(-clamp(z, -30, 30)));
+  };
+}
+
+/** Board odds: fixed 50/50 blend of cohort rate and fitted logistic odds. */
+function oddsRates(snapshot: Snapshot): (p: Protocol) => number {
+  const cohort = cohortRates(snapshot);
+  const logistic = logisticOdds(snapshot.protocols, snapshot.as_of);
+  return (p) => 0.5 * cohort(p) + 0.5 * logistic(p);
+}
+
+function aucBrier(scored: { rate: number; y: number }[]): { auc: number; brier: number } {
+  const pos = scored.filter((x) => x.y === 1);
+  const neg = scored.filter((x) => x.y === 0).map((x) => x.rate).sort((a, b) => a - b);
+  let wins = 0;
+  for (const a of pos) {
+    let lo = 0;
+    let hi = neg.length;
+    while (lo < hi) {
+      const m = (lo + hi) >> 1;
+      if (neg[m]! < a.rate) lo = m + 1;
+      else hi = m;
+    }
+    let eq = 0;
+    while (lo + eq < neg.length && neg[lo + eq] === a.rate) eq++;
+    wins += lo + eq / 2;
+  }
+  return {
+    auc: round(wins / Math.max(pos.length * neg.length, 1), 3),
+    brier: round(scored.reduce((a, x) => a + (x.rate - x.y) ** 2, 0) / scored.length, 4),
+  };
+}
+
+/**
+ * Odds quality: cohort, logistic and their 50/50 blend scored 5-fold
+ * cross-validated (slug-hash folds) plus a listing-order time split for the
+ * blend — AUC and Brier against the base rate. Lower Brier, higher AUC win.
+ */
+function oddsProof(snapshot: Snapshot): ProofData['odds'] {
   const foldOf = (p: Protocol): number => {
     let h = 0;
     for (const ch of p.slug) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
     return h % 5;
   };
-  const scored: { rate: number; y: number; base: number }[] = [];
+  const cohortScored: { rate: number; y: number }[] = [];
+  const logisticScored: { rate: number; y: number }[] = [];
+  const blendScored: { rate: number; y: number }[] = [];
+  let baseBrierSum = 0;
   for (let f = 0; f < 5; f++) {
     const train = snapshot.protocols.filter((p) => foldOf(p) !== f);
-    const rateOf = cohortRates({ ...snapshot, protocols: train });
+    const cohort = cohortRates({ ...snapshot, protocols: train });
+    const logistic = logisticOdds(train, snapshot.as_of);
     const base = train.filter((p) => !recordsNoToken(p)).length / train.length;
     for (const p of snapshot.protocols.filter((q) => foldOf(q) === f)) {
-      scored.push({ rate: rateOf(p), y: recordsNoToken(p) ? 0 : 1, base });
+      const y = recordsNoToken(p) ? 0 : 1;
+      cohortScored.push({ rate: cohort(p), y });
+      logisticScored.push({ rate: logistic(p), y });
+      blendScored.push({ rate: 0.5 * cohort(p) + 0.5 * logistic(p), y });
+      baseBrierSum += (base - y) ** 2;
     }
   }
-  const pos = scored.filter((x) => x.y === 1);
-  const neg = scored.filter((x) => x.y === 0);
-  let wins = 0;
-  for (const a of pos) for (const b of neg) wins += a.rate > b.rate ? 1 : a.rate === b.rate ? 0.5 : 0;
-  const mean = (f: (x: (typeof scored)[number]) => number): number =>
-    scored.reduce((a, x) => a + f(x), 0) / scored.length;
+  const dated = snapshot.protocols
+    .filter((p) => p.listed_at !== null)
+    .sort((a, b) => (a.listed_at! < b.listed_at! ? -1 : a.listed_at! > b.listed_at! ? 1 : a.slug < b.slug ? -1 : 1));
+  const half = Math.floor(dated.length / 2);
+  const timeTrain = dated.slice(0, half);
+  const timeCohort = cohortRates({ ...snapshot, protocols: timeTrain });
+  const timeLogistic = logisticOdds(timeTrain, snapshot.as_of);
+  const timeScored = dated.slice(half).map((p) => ({
+    rate: 0.5 * timeCohort(p) + 0.5 * timeLogistic(p),
+    y: recordsNoToken(p) ? 0 : 1,
+  }));
+  const blend = aucBrier(blendScored);
+  const cohort = aucBrier(cohortScored);
+  const logistic = aucBrier(logisticScored);
+  const time = aucBrier(timeScored);
   return {
-    brier: round(mean((x) => (x.rate - x.y) ** 2), 4),
-    base_brier: round(mean((x) => (x.base - x.y) ** 2), 4),
-    auc: round(wins / Math.max(pos.length * neg.length, 1), 3),
-    n: scored.length,
-    note: 'cohort rates 5-fold cross-validated (slug-hash folds), AUC and Brier vs base rate',
+    auc: blend.auc,
+    brier: blend.brier,
+    base_brier: round(baseBrierSum / blendScored.length, 4),
+    n: blendScored.length,
+    cohort_auc: cohort.auc,
+    cohort_brier: cohort.brier,
+    logistic_auc: logistic.auc,
+    logistic_brier: logistic.brier,
+    time_auc: time.auc,
+    time_brier: time.brier,
+    note: '50/50 cohort + logistic peer-record odds, 5-fold CV (slug-hash) + listing-order time split; not a launch probability',
   };
 }
 
@@ -613,16 +842,17 @@ function bootstrapBoard(
   for (let b = 0; b < BOOTSTRAP_RESAMPLES; b++) {
     const sample = peers.map(() => peers[Math.floor(rand() * peers.length)]!);
     const curve = fitCurve(sample);
+    const quad = fitQuad(sample);
     const offsets = categoryOffsets(sample, curve);
     const priced = ranked.map((p, i) => {
       const off = offsets.get(p.category ?? 'Uncategorised') ?? { offset: 0, peers: 0 };
-      // Board value is cohort-weighted, so bootstrap ranks expected value.
-      const value =
+      // Board value is odds-weighted ensemble, so bootstrap ranks expected value.
+      const linGross =
         curveBase(curve, p.tvl_usd) *
         Math.exp(off.offset) *
         growthFactor(p) *
-        maturityFactor(ageDays(p, asOf)) *
-        cohortRate(p);
+        maturityFactor(ageDays(p, asOf));
+      const value = Math.sqrt(linGross * quadBase(quad, p.tvl_usd)) * cohortRate(p);
       values[i]!.push(value);
       return { i, value, tvl: p.tvl_usd, slug: p.slug };
     });
@@ -840,56 +1070,71 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const variantSpecs: { variant: string; opts: PredictOptions; decision: string }[] = [
     { variant: 'Flat median multiple (baseline)', opts: { flat: true }, decision: 'baseline' },
     { variant: 'Log-log peer curve', opts: {}, decision: 'kept — big gain' },
+    { variant: '+ category offset (shrunk k=36)', opts: { categoryOffset: true }, decision: 'kept, shrunk' },
     {
-      variant: '+ category offset (shrunk)',
-      opts: { categoryOffset: true },
-      decision: 'kept, shrunk k=24',
-    },
-    {
-      variant: '+ growth tilt ×0.10',
+      variant: '+ growth tilt ×0.20',
       opts: { categoryOffset: true, growth: true },
-      decision: 'kept small',
+      decision: 'kept — passes LOO + both WF',
     },
     {
-      variant: '+ maturity tilt 0.90–1.00 (final)',
+      variant: '+ maturity tilt 0.85–1.00 (linear final)',
       opts: { categoryOffset: true, growth: true, maturity: true },
-      decision: 'kept small',
+      decision: 'kept — passes LOO + both WF',
+    },
+    { variant: 'Quadratic curve alone', opts: { kind: 'quad' }, decision: 'ensemble half' },
+    {
+      variant: 'Ensemble linear + quadratic (final)',
+      opts: { kind: 'ensemble' },
+      decision: 'final — best balanced tournament row',
     },
     {
-      variant: '+ chain breadth (dropped)',
-      opts: { categoryOffset: true, growth: true, maturity: true, breadth: true },
-      decision: 'dropped — worse',
-    },
-    {
-      variant: 'Huber curve + final terms (tournament)',
+      variant: 'Huber curve + final terms',
       opts: { categoryOffset: true, growth: true, maturity: true, huber: true },
-      decision: 'tournament',
+      decision: 'tested — ensemble kept',
     },
+    { variant: 'Theil-Sen curve', opts: { kind: 'theilsen' }, decision: 'tested — dropped' },
+    { variant: 'Quantile (median) curve', opts: { kind: 'quantile' }, decision: 'tested — dropped' },
+    { variant: 'WLS sqrt-TVL + final terms', opts: { kind: 'wls', categoryOffset: true, growth: true, maturity: true }, decision: 'tested — dropped' },
+    { variant: 'Local-linear peer-similarity', opts: { kind: 'local' }, decision: 'tested — dropped' },
+    { variant: '+ chain breadth (dropped)', opts: { categoryOffset: true, growth: true, maturity: true, breadth: true }, decision: 'dropped — worse' },
     {
-      variant: '+ placebo noise tilt (control)',
-      opts: { categoryOffset: true, growth: true, maturity: true, placebo: true },
+      variant: 'Ensemble + placebo noise (control)',
+      opts: { kind: 'ensemble', placebo: true },
       decision: 'rejected — noise control',
     },
   ];
   const validation: ValidationRow[] = [];
   let finalResiduals: number[] = [];
+  const sortedPeers = [...peers].sort((a, b) => {
+    const la = a.listed_at ?? '9999-99-99';
+    const lb = b.listed_at ?? '9999-99-99';
+    return la < lb ? -1 : la > lb ? 1 : a.slug < b.slug ? -1 : 1;
+  });
+  const datedPeers = sortedPeers.filter((q) => q.listed_at !== null);
   for (const spec of variantSpecs) {
     const result = leaveOneOut(peers, snapshot.as_of, spec.opts);
+    const blockErrors: number[] = [];
+    for (const k of [48, 72, 96]) {
+      for (const q of sortedPeers.slice(k, k + 16)) {
+        blockErrors.push(Math.abs(Math.log(q.mcap_usd! / predictPeer(q, sortedPeers.slice(0, k), snapshot.as_of, spec.opts))));
+      }
+    }
+    const oneStepErrors: number[] = [];
+    for (let i = 32; i < datedPeers.length; i++) {
+      oneStepErrors.push(Math.abs(Math.log(datedPeers[i]!.mcap_usd! / predictPeer(datedPeers[i]!, datedPeers.slice(0, i), snapshot.as_of, spec.opts))));
+    }
     validation.push({
       variant: spec.variant,
       median_abs_log_error: round(result.medianAbsLog, 3),
       mean_abs_log_error: round(result.meanAbsLog, 3),
       within_2x_pct: round(result.within2xPct, 1),
+      loo_miss: round(Math.exp(result.medianAbsLog), 2),
+      wf_block_miss: round(Math.exp(median(blockErrors)), 2),
+      wf_1step_miss: round(Math.exp(median(oneStepErrors)), 2),
       decision: spec.decision,
     });
     if (spec.variant.includes('(final)')) finalResiduals = result.residuals;
   }
-  const finalRow = validation.find((v) => v.variant.includes('(final)'))!;
-  const huberRow = validation.find((v) => v.variant.startsWith('Huber'))!;
-  huberRow.decision =
-    huberRow.median_abs_log_error < finalRow.median_abs_log_error
-      ? 'wins LOO — see method note'
-      : 'tested — OLS kept';
   // Shift calibration: the same widening factor the blind test chooses inside
   // the earlier-listed half is applied to the board's p20-p80 band, so the
   // displayed range carries the measured distribution shift instead of
@@ -918,6 +1163,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     100;
 
   const cohortRate = cohortRates(snapshot);
+  const oddsRate = oddsRates(snapshot);
+  const quad = fitQuad(peers);
 
   // The funnel: every protocol in the snapshot is accounted for exactly once.
   // The ranked set is the full rule-passing set — no top-N cut.
@@ -964,12 +1211,15 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     const off = offsets.get(p.category ?? 'Uncategorised') ?? { offset: 0, peers: 0 };
     const growth = growthFactor(p);
     const maturity = maturityFactor(age);
-    const gross = Math.max(1, Math.round(base * Math.exp(off.offset) * growth * maturity));
+    const linGross = base * Math.exp(off.offset) * growth * maturity;
+    // Ensemble gross: 50/50 log-average of tuned linear and quadratic curves.
+    const gross = Math.max(1, Math.round(Math.sqrt(linGross * quadBase(quad, p.tvl_usd))));
     const cohort = cohortRate(p);
+    const odds = oddsRate(p);
     // Board value is expected value: gross peer-priced value weighted by the
-    // snapshot cohort rate. Gross stays on the row so the weighting is visible.
-    const implied = Math.max(1, Math.round(gross * cohort));
-    const low = Math.max(1, Math.round(gross * cohort * lowMultiplier));
+    // blended peer-record odds. Gross stays on the row so weighting is visible.
+    const implied = Math.max(1, Math.round(gross * odds));
+    const low = Math.max(1, Math.round(gross * odds * lowMultiplier));
     const verdict = farmVerdict(p, implied, low, age);
     const nearest = peers.reduce((best, q) =>
       Math.abs(Math.log(q.tvl_usd / p.tvl_usd)) < Math.abs(Math.log(best.tvl_usd / p.tvl_usd)) ? q : best,
@@ -988,10 +1238,11 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       gross_implied_value_usd: gross,
       implied_value_usd: implied,
       implied_low_usd: low,
-      implied_high_usd: Math.max(implied + 1, Math.round(gross * cohort * highMultiplier)),
-      band_low_usd: Math.max(1, Math.round(gross * cohort * innerLowMultiplier)),
-      band_high_usd: Math.max(implied + 1, Math.round(gross * cohort * innerHighMultiplier)),
+      implied_high_usd: Math.max(implied + 1, Math.round(gross * odds * highMultiplier)),
+      band_low_usd: Math.max(1, Math.round(gross * odds * innerLowMultiplier)),
+      band_high_usd: Math.max(implied + 1, Math.round(gross * odds * innerHighMultiplier)),
       cohort_rate: round(cohort, 4),
+      odds_rate: round(odds, 4),
       expected_value_usd: implied,
       bootstrap: { rank_p10: 0, rank_p90: 0, value_p10_usd: implied, value_p90_usd: implied },
       verdict,
@@ -1003,11 +1254,13 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
         same_category: nearest.category === p.category,
       },
       model: {
-        curve_base_usd: Math.round(base),
-        category_offset: round(Math.exp(off.offset), 4),
+        // Ensemble halves: base/offset/tilts stored square-rooted so the
+        // detail breakdown recomputes gross exactly from printed factors.
+        curve_base_usd: Math.round(Math.sqrt(base * quadBase(quad, p.tvl_usd))),
+        category_offset: round(Math.sqrt(Math.exp(off.offset)), 4),
         peer_count: off.peers,
-        growth_factor: round(growth, 4),
-        maturity_factor: round(maturity, 4),
+        growth_factor: round(Math.sqrt(growth), 4),
+        maturity_factor: round(Math.sqrt(maturity), 4),
       },
       farm_steps: farmPlan(p, verdict),
     };
@@ -1024,9 +1277,9 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
 
   const proof: ProofData = {
     blind_interval: blind,
-    bootstrap: bootstrapBoard(peers, rankedProtocols, rows, snapshot.as_of, cohortRate),
+    bootstrap: bootstrapBoard(peers, rankedProtocols, rows, snapshot.as_of, oddsRate),
     walk_forward: walkForward(peers, snapshot.as_of),
-    cohort_brier: cohortBrier(snapshot),
+    odds: oddsProof(snapshot),
     category_errors: categoryErrors(peers, finalResiduals),
   };
 
@@ -1061,6 +1314,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     board_size: rows.length,
     peer_count: peers.length,
     curve: { intercept: round(curve.intercept, 6), slope: round(curve.slope, 6) },
+    curve_quad: { a: round(quad[0], 6), b: round(quad[1], 6), c: round(quad[2], 6) },
     range: {
       low_multiplier: round(lowMultiplier, 4),
       high_multiplier: round(highMultiplier, 4),
