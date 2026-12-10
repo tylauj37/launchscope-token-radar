@@ -50,7 +50,7 @@ writeFileSync(
     funnel: radar.funnel,
     model: {
       formula:
-        'gross implied = exp(0.75*ln(linear curve x category offset x growth tilt x maturity tilt) + 0.25*ln(quadratic curve x category offset^1.25)); board implied_value_usd = gross implied x peer-record odds (50/50 cohort k=24 + logistic blend, expected value), ranked by it',
+        'gross implied = exp(0.75*ln(linear curve (slope ridge +3) x category offset x growth tilt x maturity tilt) + 0.25*ln(quadratic curve x category offset^1.25)); board implied_value_usd = gross implied x peer-record odds (40/60 cohort k=24 + logistic blend, expected value), ranked by it; ranges category-studentized',
       curve: radar.curve,
       curve_quad: radar.curve_quad,
       peer_count: radar.peer_count,
@@ -60,10 +60,10 @@ writeFileSync(
       planner:
         'dashboard planner selects farm/thin rows greedily by board implied (expected) value per dollar-hour under a capital budget and weekly-hours cap; what-if calculator uses explicit user assumptions only',
       odds_rate:
-        'fixed 50/50 blend of cohort rate (same age-band/category share already recording a token) and fitted logistic peer-record odds; scored 5-fold CV in proof.odds; not a launch probability',
+        'fixed 40/60 blend of cohort rate (same age-band/category share already recording a token) and fitted logistic peer-record odds (shrunk category rate + Ethereum/Bitcoin/Solana flags); scored 5-fold CV in proof.odds; not a launch probability',
       verdict_counts: radar.verdict_counts,
       verdict_rule:
-        'farm if break-even pool share <=1.5% of expected value and <=15% of calibrated low end; thin if <=4% of expected value; skip beyond; both shares printed per row',
+        'farm if break-even pool share <=1.5% of expected value and <=3% of inner-band (p35) downside (median inner multiplier x0.366, so guardrail ~=1.1% of EV, same median strictness as the former 15% of extreme low end x0.073 without category-noise swing); thin if <=4% of expected value; skip beyond; EV/inner/extreme-low shares printed per row; gas costed on cheapest chain (verdict.gas_chain)',
       near_misses: radar.near_misses,
       coverage_audit:
         'version-suffix families checked against the whole snapshot: ranked if the family records no token (largest version only), excluded if a same-family protocol records a token or the version is a superseded duplicate',
