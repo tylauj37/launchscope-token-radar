@@ -1,4 +1,4 @@
-// PreToken Ledger model v6: odds-weighted implied launch value, sealed snapshot only.
+// PreToken Ledger model v10: odds-weighted implied launch value, sealed snapshot only.
 //
 // Protocols that already record a token are never ranked; they are the peer
 // evidence. A log-log curve fitted on those peers (market cap against TVL,
@@ -39,10 +39,13 @@ export interface Verdict {
   sunk_cost_usd: number; // gas + fees + capital lock-up cost; capital itself is recoverable in principle
   hold_weeks: number;
   wallets_est: number; // estimated qualifying wallets the pool would split across
-  breakeven_pool_share: number; // share of calibrated low-end value that must reach farmers to cover sunk cost
+  breakeven_pool_share: number; // share of calibrated low-end value that must reach farmers to cover sunk cost (extreme tail, printed)
   breakeven_pool_share_ev: number; // same share measured against expected (board) value
+  breakeven_pool_share_inner: number; // same share against the inner-band (p35) downside; the farm guardrail
+  gas_chain: string; // cheapest chain the plan farms on; gas is costed there, not on chains[0]
   reward_at_5pct_pool_usd: number; // per-wallet reward if pool is 5% of low end
   reward_at_5pct_pool_ev_usd: number; // per-wallet reward if pool is 5% of expected value
+  reward_at_5pct_pool_inner_usd: number; // per-wallet reward if pool is 5% of inner-band downside
   min_viable_capital_usd: number; // capital at which total gas is 3% of capital
   weekly_hours: number; // recurring time the plan asks for, for the planner
   setup_hours: number; // one-off setup time in week one
@@ -66,7 +69,7 @@ export interface BoardRow {
   band_low_usd: number; // inner band shown on the board (p35, same widening)
   band_high_usd: number; // inner band shown on the board (p65, same widening)
   cohort_rate: number; // snapshot cohort rate, not a launch probability
-  odds_rate: number; // 50/50 cohort + fitted logistic peer-record odds; board weight
+  odds_rate: number; // 40/60 cohort + fitted logistic peer-record odds; board weight
   expected_value_usd: number; // same as implied_value_usd, named for planner/readers
   bootstrap: {
     rank_p10: number; // rank range when peers are resampled (seeded)
@@ -126,6 +129,7 @@ export interface ProofData {
     calibration_factor: number; // log-interval widening chosen inside the calibration half only
     nested_coverage_pct: number; // rolling-origin coverage inside the calibration half
     median_abs_log_error: number;
+    median_log_width: number; // median calibrated interval width in log space, blind half
     split: string;
   };
   bootstrap: { resamples: number; seed: number; median_rank_width: number };
@@ -320,7 +324,7 @@ function fitCurve(peers: Protocol[]): Curve {
     sxy += (xs[i]! - mx) * (ys[i]! - my);
     sxx += (xs[i]! - mx) ** 2;
   }
-  const slope = sxy / (sxx + 1);
+  const slope = sxy / (sxx + 3); // slope ridge: tournament v8 (was +1)
   return { intercept: my - slope * mx, slope };
 }
 
@@ -440,8 +444,11 @@ function categoryOffsets(
 const growthFactor = (p: Protocol): number =>
   1 + GROWTH_TILT * (clamp(p.change_7d ?? 0, -50, 100) / 100);
 
+// Maturity tilt retuned in v9 (0.83 floor, was 0.85): balanced tournament
+// score improves (block and one-step walk-forward both fall; LOO rises
+// slightly and is disclosed in the validation table).
 const maturityFactor = (age: number | null): number =>
-  0.85 + 0.15 * (Math.min(age ?? 365, 1095) / 1095);
+  0.83 + 0.17 * (Math.min(age ?? 365, 1095) / 1095);
 
 interface PredictOptions {
   flat?: boolean;
@@ -451,7 +458,7 @@ interface PredictOptions {
   growth?: boolean;
   maturity?: boolean;
   breadth?: boolean;
-  kind?: 'lin' | 'quad' | 'ensemble' | 'ensemble50' | 'theilsen' | 'quantile' | 'local' | 'wls';
+  kind?: 'lin' | 'quad' | 'ensemble' | 'ensemble70' | 'ensemble50' | 'theilsen' | 'quantile' | 'local' | 'wls';
 }
 
 /** Predict a peer's market cap from the other peers; used for validation. */
@@ -466,16 +473,20 @@ function predictPeer(p: Protocol, train: Protocol[], asOf: string, opts: Predict
     return predictPeer(p, train, asOf, { kind: 'ensemble' }) * (1 + 0.3 * (((h >>> 0) % 1000) / 1000 - 0.5));
   }
   if (opts.kind === 'quad') return quadBase(fitQuad(train), p.tvl_usd);
-  if (opts.kind === 'ensemble' || opts.kind === 'ensemble50') {
-    // Final: 75/25 log-average of tuned linear and quadratic, with the
-    // shrunk category offset also applied (x1.25 in log space) to the
-    // quadratic half, which otherwise carries no category term. The 50/50
-    // form is kept as a tournament row. Balanced-tournament winner: it
-    // improves LOO and one-step walk-forward without worsening block WF.
+  if (opts.kind === 'ensemble' || opts.kind === 'ensemble70' || opts.kind === 'ensemble50') {
+    // Final: 75/25 log-average of tuned linear (slope ridge +3 in v8) and
+    // quadratic, with the shrunk category offset also applied (x1.25 in log
+    // space) to the quadratic half, which otherwise carries no category
+    // term. The 70/30 and 50/50 forms stay as tournament rows: 70/30 was
+    // tested in v8 and lost on balanced LOO/block/one-step score.
     const lin = predictPeer(p, train, asOf, { categoryOffset: true, growth: true, maturity: true });
     if (opts.kind === 'ensemble50') return Math.sqrt(lin * quadBase(fitQuad(train), p.tvl_usd));
     const curve = fitCurve(train);
     const off = categoryOffsets(train, curve).get(p.category ?? 'Uncategorised');
+    if (opts.kind === 'ensemble70') {
+      const quad70 = quadBase(fitQuad(train), p.tvl_usd) * Math.exp(1.5 * (off?.offset ?? 0));
+      return Math.exp(0.7 * Math.log(lin) + 0.3 * Math.log(quad70));
+    }
     const quad = quadBase(fitQuad(train), p.tvl_usd) * Math.exp(1.25 * (off?.offset ?? 0));
     return Math.exp(0.75 * Math.log(lin) + 0.25 * Math.log(quad));
   }
@@ -550,6 +561,31 @@ const FINAL_OPTS: PredictOptions = { kind: 'ensemble' }; // tournament winner, s
  * coverage is closest to the nominal 80%, ties to the smaller factor. The
  * blind half then measures the calibrated interval honestly, before and after.
  */
+/**
+ * Category scale for studentized intervals: a category's mean absolute
+ * leave-one-out residual deviation, shrunk toward the global value
+ * (weight n/(n+12)), relative to global. Categories that priced noisily
+ * held-out get wider intervals; quiet categories get narrower ones.
+ */
+function categoryScales(
+  train: Protocol[],
+  residuals: number[],
+): (p: Protocol) => number {
+  const medRes = median(residuals);
+  const globalScale = median(residuals.map((r) => Math.abs(r - medRes))) || 1;
+  const groups = new Map<string, number[]>();
+  train.forEach((p, i) => {
+    const key = p.category ?? 'Uncategorised';
+    groups.set(key, [...(groups.get(key) ?? []), Math.abs(residuals[i]! - medRes)]);
+  });
+  const scales = new Map<string, number>();
+  for (const [key, devs] of groups) {
+    const meanDev = devs.reduce((a, b) => a + b, 0) / devs.length;
+    scales.set(key, ((devs.length * meanDev + 12 * globalScale) / (devs.length + 12)) / globalScale);
+  }
+  return (p: Protocol): number => scales.get(p.category ?? 'Uncategorised') ?? 1;
+}
+
 function blindInterval(peers: Protocol[], asOf: string): ProofData['blind_interval'] {
   const sorted = [...peers].sort((a, b) => {
     const la = a.listed_at ?? '9999-99-99';
@@ -559,12 +595,20 @@ function blindInterval(peers: Protocol[], asOf: string): ProofData['blind_interv
   const half = Math.floor(sorted.length / 2);
   const calibration = sorted.slice(0, half);
   const test = sorted.slice(half);
-  const widen = (residuals: number[], factor: number): [number, number] => {
+  // Studentized interval: residual quantiles widened by the factor and by
+  // the protocol's category scale (see categoryScales).
+  const intervalFor = (
+    residuals: number[],
+    scale: (p: Protocol) => number,
+    p: Protocol,
+    factor: number,
+  ): [number, number] => {
     const sortedRes = [...residuals].sort((a, b) => a - b);
     const med = median(sortedRes);
+    const s = scale(p);
     return [
-      med + factor * (quantile(sortedRes, 0.1) - med),
-      med + factor * (quantile(sortedRes, 0.9) - med),
+      med + factor * s * (quantile(sortedRes, 0.1) - med),
+      med + factor * s * (quantile(sortedRes, 0.9) - med),
     ];
   };
   // Rolling-origin folds inside the calibration half choose the factor; the
@@ -573,22 +617,31 @@ function blindInterval(peers: Protocol[], asOf: string): ProofData['blind_interv
   for (const k of [32, 40, 48]) {
     if (k + 16 <= calibration.length) folds.push({ train: calibration.slice(0, k), block: calibration.slice(k, k + 16) });
   }
-  const foldData = folds.map((fold) => ({
-    residuals: leaveOneOut(fold.train, asOf, FINAL_OPTS).residuals,
-    blockResiduals: fold.block.map((p) => Math.log(p.mcap_usd! / predictPeer(p, fold.train, asOf, FINAL_OPTS))),
-  }));
+  const foldData = folds.map((fold) => {
+    const residuals = leaveOneOut(fold.train, asOf, FINAL_OPTS).residuals;
+    return {
+      residuals,
+      scale: categoryScales(fold.train, residuals),
+      block: fold.block.map((p) => ({
+        p,
+        residual: Math.log(p.mcap_usd! / predictPeer(p, fold.train, asOf, FINAL_OPTS)),
+      })),
+    };
+  });
   // Conformal-style choice: smallest widening whose nested (rolling-origin,
   // calibration-half-only) coverage reaches the nominal 80% — undercovering
   // is penalised, not treated as equally close.
   let factor = 2;
   let nestedCoverage = 0;
-  for (let f = 1; f <= 2.001; f += 0.01) { // fine grid: narrowest factor reaching nominal
+  for (let f = 0.8; f <= 2.501; f += 0.01) { // fine grid: narrowest factor reaching nominal
     let hits = 0;
     let total = 0;
     for (const fold of foldData) {
-      const [lo, hi] = widen(fold.residuals, f);
-      hits += fold.blockResiduals.filter((r) => r >= lo && r <= hi).length;
-      total += fold.blockResiduals.length;
+      for (const { p, residual } of fold.block) {
+        const [lo, hi] = intervalFor(fold.residuals, fold.scale, p, f);
+        if (residual >= lo && residual <= hi) hits++;
+        total++;
+      }
     }
     const coverage = total === 0 ? 0 : (hits / total) * 100;
     nestedCoverage = coverage;
@@ -596,21 +649,36 @@ function blindInterval(peers: Protocol[], asOf: string): ProofData['blind_interv
     if (coverage >= 80) break;
   }
   const calResiduals = leaveOneOut(calibration, asOf, FINAL_OPTS).residuals;
-  const testResiduals = test.map((p) => Math.log(p.mcap_usd! / predictPeer(p, calibration, asOf, FINAL_OPTS)));
-  const [loBefore, hiBefore] = widen(calResiduals, 1);
-  const [loAfter, hiAfter] = widen(calResiduals, factor);
-  const coverage = (lo: number, hi: number): number =>
-    round((testResiduals.filter((r) => r >= lo && r <= hi).length / test.length) * 100, 1);
+  const calScale = categoryScales(calibration, calResiduals);
+  const testData = test.map((p) => ({
+    p,
+    residual: Math.log(p.mcap_usd! / predictPeer(p, calibration, asOf, FINAL_OPTS)),
+  }));
+  const coverageAt = (f: number): number =>
+    round(
+      (testData.filter(({ p, residual }) => {
+        const [lo, hi] = intervalFor(calResiduals, calScale, p, f);
+        return residual >= lo && residual <= hi;
+      }).length /
+        test.length) *
+        100,
+      1,
+    );
+  const widths = testData.map(({ p }) => {
+    const [lo, hi] = intervalFor(calResiduals, calScale, p, factor);
+    return hi - lo;
+  });
   return {
     nominal_pct: 80,
     calibration_peers: calibration.length,
     test_peers: test.length,
-    coverage_before_pct: coverage(loBefore, hiBefore),
-    coverage_pct: coverage(loAfter, hiAfter),
+    coverage_before_pct: coverageAt(1),
+    coverage_pct: coverageAt(factor),
     calibration_factor: factor,
     nested_coverage_pct: round(nestedCoverage, 1),
-    median_abs_log_error: round(median(testResiduals.map(Math.abs)), 3),
-    split: 'earlier-listed half calibrates (rolling-origin factor), later-listed half is tested blind',
+    median_abs_log_error: round(median(testData.map(({ residual }) => Math.abs(residual))), 3),
+    median_log_width: round(median(widths), 3),
+    split: 'earlier-listed half calibrates (rolling-origin factor, category-studentized), later-listed half is tested blind',
   };
 }
 
@@ -684,7 +752,22 @@ function walkForward(peers: Protocol[], asOf: string): ProofData['walk_forward']
  * peer-record rate, never a launch probability or date.
  */
 function logisticOdds(train: Protocol[], asOf: string): (p: Protocol) => number {
-  const cats = [...new Set(train.map((p) => p.category ?? 'Uncategorised'))].sort();
+  // Category enters as one shrunk category token-rate (k=10 toward the
+  // global rate) instead of ~40 sparse dummies: fewer parameters, better
+  // held-out AUC/Brier and time split (see proof.odds).
+  const globalRate = train.filter((p) => !recordsNoToken(p)).length / train.length;
+  const catTotals = new Map<string, { n: number; token: number }>();
+  for (const p of train) {
+    const cat = p.category ?? 'Uncategorised';
+    const ct = catTotals.get(cat) ?? { n: 0, token: 0 };
+    ct.n++;
+    ct.token += recordsNoToken(p) ? 0 : 1;
+    catTotals.set(cat, ct);
+  }
+  const catRate = (p: Protocol): number => {
+    const ct = catTotals.get(p.category ?? 'Uncategorised') ?? { n: 0, token: 0 };
+    return (ct.token + 10 * globalRate) / (ct.n + 10);
+  };
   const feats = (p: Protocol): number[] => {
     const age = ageDays(p, asOf);
     return [
@@ -698,7 +781,9 @@ function logisticOdds(train: Protocol[], asOf: string): (p: Protocol) => number 
       age !== null && age >= 730 ? 1 : 0,
       p.change_7d === null ? 1 : 0,
       p.chains.includes('Ethereum') ? 1 : 0,
-      ...cats.map((c) => ((p.category ?? 'Uncategorised') === c ? 1 : 0)),
+      p.chains.includes('Bitcoin') ? 1 : 0,
+      p.chains.includes('Solana') ? 1 : 0,
+      catRate(p),
     ];
   };
   const X = train.map(feats);
@@ -723,7 +808,7 @@ function logisticOdds(train: Protocol[], asOf: string): (p: Protocol) => number 
       for (let j = 0; j < d; j++) g[j]! += e * Xs[i]![j]!;
     }
     const lr = 0.5 / (1 + iter * 0.01);
-    for (let j = 0; j < d; j++) w[j]! -= lr * (g[j]! / Xs.length + (j ? (10 / Xs.length) * w[j]! : 0));
+    for (let j = 0; j < d; j++) w[j]! -= lr * (g[j]! / Xs.length + (j ? (3 / Xs.length) * w[j]! : 0));
   }
   return (p: Protocol): number => {
     const fp = feats(p).map((v, j) => (j ? (v - mu[j]!) / sd[j]! : 1));
@@ -733,11 +818,11 @@ function logisticOdds(train: Protocol[], asOf: string): (p: Protocol) => number 
   };
 }
 
-/** Board odds: fixed 50/50 blend of cohort rate and fitted logistic odds. */
+/** Board odds: fixed 40/60 blend of cohort rate and fitted logistic odds. */
 function oddsRates(snapshot: Snapshot): (p: Protocol) => number {
   const cohort = cohortRates(snapshot);
   const logistic = logisticOdds(snapshot.protocols, snapshot.as_of);
-  return (p) => 0.5 * cohort(p) + 0.5 * logistic(p);
+  return (p) => 0.4 * cohort(p) + 0.6 * logistic(p);
 }
 
 function aucBrier(scored: { rate: number; y: number }[]): { auc: number; brier: number } {
@@ -786,7 +871,7 @@ function oddsProof(snapshot: Snapshot): ProofData['odds'] {
       const y = recordsNoToken(p) ? 0 : 1;
       cohortScored.push({ rate: cohort(p), y });
       logisticScored.push({ rate: logistic(p), y });
-      blendScored.push({ rate: 0.5 * cohort(p) + 0.5 * logistic(p), y });
+      blendScored.push({ rate: 0.4 * cohort(p) + 0.6 * logistic(p), y });
       baseBrierSum += (base - y) ** 2;
     }
   }
@@ -798,7 +883,7 @@ function oddsProof(snapshot: Snapshot): ProofData['odds'] {
   const timeCohort = cohortRates({ ...snapshot, protocols: timeTrain });
   const timeLogistic = logisticOdds(timeTrain, snapshot.as_of);
   const timeScored = dated.slice(half).map((p) => ({
-    rate: 0.5 * timeCohort(p) + 0.5 * timeLogistic(p),
+    rate: 0.4 * timeCohort(p) + 0.6 * timeLogistic(p),
     y: recordsNoToken(p) ? 0 : 1,
   }));
   const blend = aucBrier(blendScored);
@@ -816,7 +901,7 @@ function oddsProof(snapshot: Snapshot): ProofData['odds'] {
     logistic_brier: logistic.brier,
     time_auc: time.auc,
     time_brier: time.brier,
-    note: '50/50 cohort (shrink k=24) + logistic (age-band/Ethereum flags) peer-record odds, 5-fold CV (slug-hash) + listing-order time split; not a launch probability',
+    note: '40/60 cohort (shrink k=24) + logistic (shrunk category rate, Ethereum/Bitcoin/Solana flags) peer-record odds, 5-fold CV (slug-hash) + listing-order time split; not a launch probability',
   };
 }
 
@@ -953,14 +1038,23 @@ function cohortRates(snapshot: Snapshot): (p: Protocol) => number {
 // --- Farm verdict -----------------------------------------------------------
 // Two-gate costing. Capital is committed, not spent, so the verdict compares
 // sunk cost (gas, fees, lock-up) with a per-wallet share of a hypothetical
-// farmer pool, measured two ways: against expected (board) value and against
-// the calibrated low end as a downside guardrail. Farm only if break-even
-// needs at most 1.5% of expected value AND at most 15% of the low end; thin
-// if it needs at most 4% of expected value but fails a farm gate; skip
-// beyond. Costing only at the widened low end (v4) marked almost everything
-// skip; costing only at expected value would mark almost everything farm.
-// Both shares are printed per row. Pool and wallet figures are stated
-// assumptions, not protocol facts; no airdrop yield is invented.
+// farmer pool, measured against expected (board) value and against the
+// inner-band downside (p35, category-studentized) as a guardrail. Farm only
+// if break-even needs at most 1.5% of expected value AND at most 3% of the
+// inner-band downside; thin if it needs at most 4% of expected value but
+// fails a farm gate; skip beyond. The guardrail moved in v9 from the
+// calibrated extreme low end (median x0.072 of EV, gate 15% = 1.08% of EV at
+// the median) to the inner band (median x0.366, gate 3% = 1.10% of EV): the
+// same median strictness, but the extreme tail's category studentization no
+// longer swings the effective EV threshold from 0.55% (noisy categories) to
+// the 1.5% cap (quiet ones) — interval noise was double-counted as farm
+// economics. In reward terms farm means a 5% pool pays at least 3.3x sunk
+// cost at expected value and at least 1.7x at the inner-band downside. The
+// extreme-low share is still printed per row. Gas is costed on the cheapest
+// chain the plan actually farms (v9 fix: the plan always said cheapest, the
+// verdict charged chains[0], often Ethereum at $16/tx). Pool and wallet
+// figures are stated assumptions, not protocol facts; no airdrop yield is
+// invented.
 
 const capitalTier = (tvl: number): number =>
   tvl >= 500_000_000 ? 2_500 : tvl >= 100_000_000 ? 1_000 : tvl >= 25_000_000 ? 500 : 250;
@@ -968,11 +1062,22 @@ const capitalTier = (tvl: number): number =>
 const gasPerTx = (chain: string): number =>
   chain === 'Ethereum' ? 16 : chain === 'Bitcoin' ? 8 : 1;
 
-function farmVerdict(p: Protocol, expectedValue: number, lowExpectedValue: number, age: number | null): Verdict {
+/** Cheapest chain to farm on (ties keep snapshot order); plan and verdict agree. */
+const cheapestChain = (p: Protocol): string =>
+  p.chains.reduce((best, c) => (gasPerTx(c) < gasPerTx(best) ? c : best), p.chains[0] ?? '');
+
+function farmVerdict(
+  p: Protocol,
+  expectedValue: number,
+  lowExpectedValue: number,
+  innerLowValue: number,
+  age: number | null,
+): Verdict {
   const capital = capitalTier(p.tvl_usd);
   const holdWeeks = age !== null && age > 730 ? 12 : age !== null && age < 365 ? 8 : 10;
   const transactions = holdWeeks + 6; // entry, weekly activity, top-ups, exit, claim
-  const gasTotal = gasPerTx(p.chains[0] ?? '') * transactions;
+  const gasChain = cheapestChain(p);
+  const gasTotal = gasPerTx(gasChain) * transactions;
   const cat = p.category ?? '';
   const fees = /dex|derivatives|options|synthetics|basis/i.test(cat)
     ? 60
@@ -983,6 +1088,7 @@ function farmVerdict(p: Protocol, expectedValue: number, lowExpectedValue: numbe
   const wallets = Math.round(clamp(p.tvl_usd / 25_000, 400, 40_000));
   const breakevenPoolShare = (sunk * wallets) / Math.max(lowExpectedValue, 1);
   const breakevenPoolShareEv = (sunk * wallets) / Math.max(expectedValue, 1);
+  const breakevenPoolShareInner = (sunk * wallets) / Math.max(innerLowValue, 1);
   const weeklyHours = /dex|derivatives|options|synthetics|basis|chain|payments/i.test(cat)
     ? 0.5
     : /lending|cdp|collateral/i.test(cat)
@@ -992,7 +1098,7 @@ function farmVerdict(p: Protocol, expectedValue: number, lowExpectedValue: numbe
         : 0.35;
   return {
     label:
-      breakevenPoolShareEv <= 0.015 && breakevenPoolShare <= 0.15
+      breakevenPoolShareEv <= 0.015 && breakevenPoolShareInner <= 0.03
         ? 'farm'
         : breakevenPoolShareEv <= 0.04
           ? 'thin'
@@ -1006,8 +1112,11 @@ function farmVerdict(p: Protocol, expectedValue: number, lowExpectedValue: numbe
     wallets_est: wallets,
     breakeven_pool_share: round(breakevenPoolShare, 4),
     breakeven_pool_share_ev: round(breakevenPoolShareEv, 4),
+    breakeven_pool_share_inner: round(breakevenPoolShareInner, 4),
+    gas_chain: gasChain,
     reward_at_5pct_pool_usd: Math.round((0.05 * lowExpectedValue) / wallets),
     reward_at_5pct_pool_ev_usd: Math.round((0.05 * expectedValue) / wallets),
+    reward_at_5pct_pool_inner_usd: Math.round((0.05 * innerLowValue) / wallets),
     min_viable_capital_usd: Math.ceil(gasTotal / 0.03 / 50) * 50,
     weekly_hours: weeklyHours,
     setup_hours: 1,
@@ -1020,8 +1129,8 @@ function farmVerdict(p: Protocol, expectedValue: number, lowExpectedValue: numbe
  * The snapshot verifies none of this eligibility.
  */
 export function farmPlan(p: Protocol, verdict: Verdict): string[] {
-  const chain = p.chains[0] ?? 'its home chain';
-  const chainNote = p.chains.length > 1 ? `${chain} (cheapest of its ${p.chains.length} chains)` : chain;
+  const chain = cheapestChain(p) || 'its home chain';
+  const chainNote = p.chains.length > 1 ? `${chain} (cheapest of its ${p.chains.length} chains; confirm eligibility counts there)` : chain;
   const stake = verdict.capital_usd;
   const gas = chain === 'Ethereum' ? '$8–25 gas' : '$0.10–2 gas';
   const weeks = verdict.hold_weeks;
@@ -1089,7 +1198,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       decision: 'kept — passes LOO + both WF',
     },
     {
-      variant: '+ maturity tilt 0.85–1.00 (linear final)',
+      variant: '+ maturity tilt 0.83–1.00 (linear final)',
       opts: { categoryOffset: true, growth: true, maturity: true },
       decision: 'kept — passes LOO + both WF',
     },
@@ -1100,7 +1209,12 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       decision: 'tested — superseded by 75/25',
     },
     {
-      variant: 'Ensemble 75/25 + offset on quad (final)',
+      variant: 'Ensemble 70/30 + offset^1.5 on quad',
+      opts: { kind: 'ensemble70' },
+      decision: 'tested — worse balanced score',
+    },
+    {
+      variant: 'Ensemble 75/25 + offset on quad, slope ridge (final)',
       opts: { kind: 'ensemble' },
       decision: 'final — best balanced tournament row',
     },
@@ -1152,32 +1266,39 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     });
     if (spec.variant.includes('(final)')) finalResiduals = result.residuals;
   }
-  // Shift calibration: the same widening factor the blind test chooses inside
-  // the earlier-listed half is applied to the board's p20-p80 band, so the
-  // displayed range carries the measured distribution shift instead of
-  // pretending later protocols price like earlier ones.
+  // Shift calibration, category-studentized: the same widening factor the
+  // blind test chooses inside the earlier-listed half is applied to each
+  // row's p20-p80 band, scaled by its category's held-out residual scale,
+  // so noisy categories carry wider ranges and quiet ones narrower. The
+  // range summary reports the median multipliers across ranked rows.
   const blind = blindInterval(peers, snapshot.as_of);
   const sortedResiduals = [...finalResiduals].sort((a, b) => a - b);
   const residualMedian = median(sortedResiduals);
-  const widenLog = (logValue: number): number =>
-    residualMedian + blind.calibration_factor * (logValue - residualMedian);
-  const lowMultiplier = Math.exp(widenLog(quantile(sortedResiduals, RANGE_LOW_PCT)));
-  const highMultiplier = Math.exp(widenLog(quantile(sortedResiduals, RANGE_HIGH_PCT)));
-  const coveragePct =
-    (finalResiduals.filter((r) => r >= Math.log(lowMultiplier) && r <= Math.log(highMultiplier)).length /
-      finalResiduals.length) *
+  const rowScale = categoryScales(peers, finalResiduals);
+  const widenLog = (logValue: number, scale: number): number =>
+    residualMedian + blind.calibration_factor * scale * (logValue - residualMedian);
+  const multipliersFor = (p: Protocol): {
+    low: number; high: number; innerLow: number; innerHigh: number;
+  } => {
+    const s = rowScale(p);
+    return {
+      low: Math.exp(widenLog(quantile(sortedResiduals, RANGE_LOW_PCT), s)),
+      high: Math.exp(widenLog(quantile(sortedResiduals, RANGE_HIGH_PCT), s)),
+      innerLow: Math.exp(widenLog(quantile(sortedResiduals, 0.35), s)),
+      innerHigh: Math.exp(widenLog(quantile(sortedResiduals, 0.65), s)),
+    };
+  };
+  // Measured held-out coverage of the per-row bands on the peers themselves
+  // (leave-one-out residuals against each peer's own category band).
+  const peerCoverage = (pick: (m: ReturnType<typeof multipliersFor>) => [number, number]): number =>
+    (peers.filter((peer, i) => {
+      const [lo, hi] = pick(multipliersFor(peer));
+      return finalResiduals[i]! >= Math.log(lo) && finalResiduals[i]! <= Math.log(hi);
+    }).length /
+      peers.length) *
     100;
-  // Inner band for the board: p35-p65 of the same residuals, same widening,
-  // with its own measured held-out coverage. The calibrated p20-p80 range
-  // stays on every detail view; neither band hides the other.
-  const innerLowMultiplier = Math.exp(widenLog(quantile(sortedResiduals, 0.35)));
-  const innerHighMultiplier = Math.exp(widenLog(quantile(sortedResiduals, 0.65)));
-  const innerCoveragePct =
-    (finalResiduals.filter(
-      (r) => r >= Math.log(innerLowMultiplier) && r <= Math.log(innerHighMultiplier),
-    ).length /
-      finalResiduals.length) *
-    100;
+  const coveragePct = peerCoverage((m) => [m.low, m.high]);
+  const innerCoveragePct = peerCoverage((m) => [m.innerLow, m.innerHigh]);
 
   const cohortRate = cohortRates(snapshot);
   const oddsRate = oddsRates(snapshot);
@@ -1239,8 +1360,9 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     // Board value is expected value: gross peer-priced value weighted by the
     // blended peer-record odds. Gross stays on the row so weighting is visible.
     const implied = Math.max(1, Math.round(gross * odds));
-    const low = Math.max(1, Math.round(gross * odds * lowMultiplier));
-    const verdict = farmVerdict(p, implied, low, age);
+    const mult = multipliersFor(p);
+    const low = Math.max(1, Math.round(gross * odds * mult.low));
+    const verdict = farmVerdict(p, implied, low, Math.max(1, Math.round(gross * odds * mult.innerLow)), age);
     const nearest = peers.reduce((best, q) =>
       Math.abs(Math.log(q.tvl_usd / p.tvl_usd)) < Math.abs(Math.log(best.tvl_usd / p.tvl_usd)) ? q : best,
     );
@@ -1258,9 +1380,9 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       gross_implied_value_usd: gross,
       implied_value_usd: implied,
       implied_low_usd: low,
-      implied_high_usd: Math.max(implied + 1, Math.round(gross * odds * highMultiplier)),
-      band_low_usd: Math.max(1, Math.round(gross * odds * innerLowMultiplier)),
-      band_high_usd: Math.max(implied + 1, Math.round(gross * odds * innerHighMultiplier)),
+      implied_high_usd: Math.max(implied + 1, Math.round(gross * odds * mult.high)),
+      band_low_usd: Math.max(1, Math.round(gross * odds * mult.innerLow)),
+      band_high_usd: Math.max(implied + 1, Math.round(gross * odds * mult.innerHigh)),
       cohort_rate: round(cohort, 4),
       odds_rate: round(odds, 4),
       expected_value_usd: implied,
@@ -1324,6 +1446,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const verdictCounts = { farm: 0, thin: 0, skip: 0 };
   for (const row of rows) verdictCounts[row.verdict.label]++;
 
+  const rankedMult = rankedProtocols.map(multipliersFor);
   const radar: RadarData = {
     as_of: snapshot.as_of,
     floor_usd: snapshot.floor_usd,
@@ -1336,13 +1459,15 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     curve: { intercept: round(curve.intercept, 6), slope: round(curve.slope, 6) },
     curve_quad: { a: round(quad[0], 6), b: round(quad[1], 6), c: round(quad[2], 6) },
     range: {
-      low_multiplier: round(lowMultiplier, 4),
-      high_multiplier: round(highMultiplier, 4),
+      // Median per-row multipliers across the ranked board (bands are
+      // category-studentized, so each row carries its own).
+      low_multiplier: round(median(rankedMult.map((m) => m.low)), 4),
+      high_multiplier: round(median(rankedMult.map((m) => m.high)), 4),
       coverage_pct: round(coveragePct, 1),
       nominal_pct: 60,
       calibration_factor: blind.calibration_factor,
-      inner_low_multiplier: round(innerLowMultiplier, 4),
-      inner_high_multiplier: round(innerHighMultiplier, 4),
+      inner_low_multiplier: round(median(rankedMult.map((m) => m.innerLow)), 4),
+      inner_high_multiplier: round(median(rankedMult.map((m) => m.innerHigh)), 4),
       inner_coverage_pct: round(innerCoveragePct, 1),
       inner_nominal_pct: 30,
     },
