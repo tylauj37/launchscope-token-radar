@@ -103,7 +103,7 @@ $('budget').value = state.budget;
 $('hours').value = state.hours;
 function planSelection(budget, hours) {
   var candidates = data.rows
-    .filter(function (r) { return r.verdict.label !== 'skip'; })
+    .filter(function (r) { return r.verdict.label === 'farm'; })
     .map(function (r) {
       return { row: r, score: r.expected_value_usd / (r.verdict.capital_usd * r.verdict.weekly_hours) };
     })
@@ -203,7 +203,7 @@ function renderStrip() {
         esc(r.name) + ' <b class="up">+' + r.change_7d.toFixed(1) + '%</b> #' + r.rank + '</button>';
     }).join('') +
     '<span class="strip-plan">Planner $' + state.budget.toLocaleString('en-US') + ' · ' + state.hours +
-    'h/wk → <b>' + plan.rows.length + ' farms</b> · $' + plan.capital.toLocaleString('en-US') +
+    'h/wk → <b>' + plan.rows.length + ' picks</b> · $' + plan.capital.toLocaleString('en-US') +
     ' capital · EV ' + money(plan.ev) + ' (' + money(plan.evLow) + '–' + money(plan.evHigh) + ')</span>' +
     '<button type="button" class="mover" id="openPlanner">Open planner</button>';
   Array.prototype.forEach.call($('strip').querySelectorAll('.mover[data-slug]'), function (b) {
@@ -213,12 +213,12 @@ function renderStrip() {
 }
 function renderFarmStrip() {
   var best = data.rows
-    .filter(function (r) { return r.verdict.label !== 'skip'; })
+    .filter(function (r) { return r.verdict.label === 'farm'; })
     .slice()
     .sort(function (a, b) { return b.implied_value_usd - a.implied_value_usd; })
     .slice(0, 4);
   $('farmStrip').innerHTML =
-    '<span class="strip-label">Best farmable now</span>' +
+    '<span class="strip-label">Best farm verdicts</span>' +
     best.map(function (r) {
       return '<button type="button" class="mover farmable" data-slug="' + esc(r.slug) + '">' +
         '#' + r.rank + ' ' + esc(r.name) + ' <b>' + money(r.implied_value_usd) + '</b> ' +
@@ -263,7 +263,7 @@ function renderPlanner() {
   });
 }
 var whatifRows = data.rows
-  .filter(function (r) { return r.verdict.label !== 'skip'; })
+  .filter(function (r) { return r.verdict.label === 'farm'; })
   .slice()
   .sort(function (a, b) { return b.expected_value_usd - a.expected_value_usd; })
   .slice(0, 40);
@@ -326,7 +326,8 @@ function renderBoard() {
   $('empty').hidden = rows.length > 0;
   $('rows').innerHTML = rows.map(function (r) {
     return '<tr data-slug="' + esc(r.slug) + '" tabindex="0">' +
-      '<td class="num rank">#' + r.rank + '</td>' +
+      '<td class="num rank">#' + r.rank +
+        '<span class="range">boot #' + r.bootstrap.rank_p10 + '–' + r.bootstrap.rank_p90 + '</span></td>' +
       '<td class="name">' + esc(r.name) +
         (r.watchlist ? '<span class="badge">watchlist</span>' : '<span class="early">early find</span>') +
         '<button type="button" class="cmpAdd" data-slug="' + esc(r.slug) + '" title="Add to compare tray">+ cmp</button>' +
@@ -551,6 +552,12 @@ function openDetail(slug) {
     '<div class="bigvalue">' + money(r.implied_value_usd) +
     '<span>implied (expected) launch value · inner band ' + money(r.band_low_usd) + '–' + money(r.band_high_usd) +
     ' · calibrated range ' + money(r.implied_low_usd) + '–' + money(r.implied_high_usd) + '</span></div>' +
+    '<div class="verdictstrip">' + verdictBadge(v.label) +
+    '<span>break-even pool <b>' + (v.breakeven_pool_share_ev * 100).toFixed(1) + '% of EV</b> · ' +
+    (v.breakeven_pool_share_inner * 100).toFixed(1) + '% of inner downside · receipt $' +
+    v.capital_usd.toLocaleString('en-US') + ' + $' + v.gas_total_usd + ' gas (' + esc(v.gas_chain) +
+    ') + $' + v.fees_usd + ' fees = <b>$' + v.net_cost_usd.toLocaleString('en-US') +
+    ' net</b> · sunk $' + v.sunk_cost_usd.toLocaleString('en-US') + '</span></div>' +
     '<div class="detailgrid"><div>' +
     '<div class="breakdown">' +
       '<div><span>TVL</span><b>' + money(r.tvl_usd) + '</b></div>' +
@@ -560,7 +567,7 @@ function openDetail(slug) {
       '<div><span>Maturity tilt (age ' + age(r.age_days) + ')</span><b>× ' + m.maturity_factor.toFixed(3) + '</b></div>' +
       '<div><span>Gross implied (peer-priced, before odds)</span><b>' + money(r.gross_implied_value_usd) + '</b></div>' +
       '<div><span>Cohort rate (same age band &amp; category already record a token)</span><b>' + Math.round(r.cohort_rate * 100) + '%</b></div>' +
-      '<div><span>Peer-record odds (40/60 cohort + fitted logistic blend)</span><b>' + Math.round(r.odds_rate * 100) + '%</b></div>' +
+      '<div><span>Peer-record odds (20/80 cohort + expanded fitted logistic blend)</span><b>' + Math.round(r.odds_rate * 100) + '%</b></div>' +
       '<div><span>Board implied = gross × odds (expected value)</span><b>' + money(r.implied_value_usd) + '</b></div>' +
       '<div><span>Breakdown recomputes to board value</span><b class="' + (recomputeOk ? 'up' : 'down') + '">' +
         money(Math.round(recomputed)) + ' ' + (recomputeOk ? 'PASS' : 'FAIL') + '</b></div>' +
@@ -595,24 +602,22 @@ function openDetail(slug) {
       '<div><span>Estimated qualifying wallets</span><b>' + v.wallets_est.toLocaleString('en-US') + '</b></div>' +
       (function () {
         var share = v.capital_usd / Math.max(r.tvl_usd, 1);
-        var carry = v.capital_usd * 0.04 * (v.hold_weeks / 52) *
-          (/rwa|yield|allocator|curator|vault|lending|cdp/i.test(r.category || '') ? 0.5 : 1);
         var reward = share * 0.05 * r.implied_value_usd;
-        var net = reward - v.sunk_cost_usd - carry;
+        var net = reward - v.sunk_cost_usd;
         var hours = v.setup_hours + v.weekly_hours * v.hold_weeks;
         return '<div><span>Pro-rata slice: deposit/TVL × 5% drop pool × EV</span><b>$' +
           Math.round(reward).toLocaleString('en-US') + ' reward</b></div>' +
-          '<div><span>Net after sunk cost + carry (4% T-bill, halved if deposit earns)</span><b>$' +
+          '<div><span>Net after sunk cost (gas + fees + carry at 4% T-bill, halved if deposit earns)</span><b>$' +
           Math.round(net).toLocaleString('en-US') + ' · $' + Math.round(net / hours).toLocaleString('en-US') +
           '/hour · break-even drop share ' +
-          ((v.sunk_cost_usd + carry) / Math.max(share * r.implied_value_usd, 1) * 100).toFixed(1) + '%</b></div>' +
-          '<div><span>Receipt: capital + gas + fees = net cost</span><b>$' +
+          (v.sunk_cost_usd / Math.max(share * r.implied_value_usd, 1) * 100).toFixed(1) + '%</b></div>' +
+          '<div><span>Receipt: capital + gas + fees = net cost; sunk = gas + fees + carry</span><b>$' +
           v.capital_usd.toLocaleString('en-US') + ' + $' + v.gas_total_usd + ' + $' + v.fees_usd +
-          ' = $' + v.net_cost_usd.toLocaleString('en-US') + '</b></div>' +
-          '<div><span>Waterfall: EV slice − sunk − carry = net</span><b>$' +
+          ' = $' + v.net_cost_usd.toLocaleString('en-US') + '; sunk $' + v.gas_total_usd + ' + $' + v.fees_usd +
+          ' + $' + v.carry_usd + ' = $' + v.sunk_cost_usd.toLocaleString('en-US') + '</b></div>' +
+          '<div><span>Waterfall: EV slice − sunk = net</span><b>$' +
           Math.round(reward).toLocaleString('en-US') + ' − $' + v.sunk_cost_usd.toLocaleString('en-US') +
-          ' − $' + Math.round(carry).toLocaleString('en-US') + ' = $' +
-          Math.round(net).toLocaleString('en-US') + '</b></div>';
+          ' = $' + Math.round(net).toLocaleString('en-US') + '</b></div>';
       })() +
       '<div><span>EV per sunk $ / per weekly hour</span><b>' +
         Math.round(r.implied_value_usd / Math.max(v.sunk_cost_usd, 1)).toLocaleString('en-US') + '× / ' +

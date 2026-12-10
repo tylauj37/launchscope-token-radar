@@ -45,7 +45,7 @@
 <label>Sort by
 <select id="sort">
 <option value="rank">Rank · implied (expected)</option>
-<option value="ev">Gross implied</option>
+<option value="ev">Gross</option>
 <option value="cohort">Peer-record odds</option>
 <option value="tvl">TVL</option>
 <option value="growth">7d growth</option>
@@ -60,9 +60,9 @@
 </section>
 <main>
 <section id="boardView">
+<div class="strip evidence" id="evidenceStrip" aria-label="Evidence summary"></div>
+<div class="strip farmstrip" id="farmStrip" aria-label="Best farm verdicts now"></div>
 <div class="strip" id="strip" aria-label="Movers and planner summary"></div>
-<div class="strip farmstrip" id="farmStrip" aria-label="Best farmable now"></div>
-<div class="strip" id="evidenceStrip" aria-label="Evidence summary"></div>
 <div class="strip" id="compareTray" aria-label="Compare tray" hidden></div>
 <p class="note" id="keysHelp" hidden>Keyboard: Enter opens detail, ↑/↓ moves rows, Esc closes. + adds to compare tray (max 3).</p>
 <div class="tablewrap">
@@ -70,7 +70,7 @@
 <thead><tr>
 <th class="num">Rank</th><th>Protocol</th><th>Category</th><th>Chains</th>
 <th class="num">TVL</th><th class="num">7d</th><th class="num">Odds</th>
-<th class="num">Implied (expected) · inner band</th><th class="num">Gross implied</th><th>Verdict</th>
+<th class="num">Implied EV · inner band</th><th class="num">Gross</th><th>Verdict</th>
 </tr></thead>
 <tbody id="rows"></tbody>
 </table>
@@ -78,7 +78,7 @@
 </div>
 <p class="foot">“Records no token” is what the sealed snapshot says — not proof a token does not exist.
 Board value = ensemble gross × peer-record odds (expected value), ranked by it; gross shown beside it.
-Odds = 40/60 cohort rate + fitted logistic peer-record model — not a launch
+Odds = 20/80 cohort rate + fitted logistic peer-record model — not a launch
 probability or date. Dual bands: board inner p35–p65; calibrated p20–p80 range in detail.
 Verdicts: two gates, EV share with inner-band downside guardrail; gas costed on the cheapest chain.</p>
 </section>
@@ -179,7 +179,10 @@ narrows its rows), widened by the blind-test calibration factor, and carry measu
 <h2>Farm verdicts — two-gate costing</h2>
 <div id="verdictSummary"></div>
 <ul>
-<li>Net cost = capital committed + gas + fees over the hold; sunk cost excludes the recoverable capital.</li>
+<li>Net cost = capital committed + gas + fees over the hold; sunk cost = gas + fees + carry
+(4% T-bill on committed capital, halved when the deposit itself earns), charged once.
+Qualifying wallets assume a $25k average deposit, $50k for curator/allocator/RWA categories
+where TVL is allocator money in fewer, larger deposits.</li>
 <li>Break-even pool share = the share of value that must reach qualifying wallets
 (estimated count) for one wallet to cover sunk cost, measured against expected value and
 against the inner-band (p35) downside as a guardrail; the extreme-low share prints too.
@@ -195,9 +198,11 @@ Pool and wallet figures are stated assumptions; no airdrop yield is invented.</l
 <article class="card">
 <h2>Peer-record odds and board value</h2>
 <ul>
-<li>For each row: a fixed 40/60 blend of the cohort rate (same age band and category already
+<li>For each row: a fixed 20/80 blend of the cohort rate (same age band and category already
 recording a token, shrunk for thin cells) and fitted logistic odds (log TVL, age, 7d change,
-chains, shrunk category token-rate, Ethereum/Bitcoin/Solana flags), scored 5-fold CV on the cover.</li>
+chains, shrunk category token-rate, name-keyword semantics, chain-presence dummies and name
+character 4-grams chosen by train frequency only), scored 5-fold CV on the cover.
+Shuffled-name and shuffled-chain placebos destroy the added stacks' gain.</li>
 <li>It describes this snapshot's peer record. It is <strong>not</strong> a probability that a protocol
 launches, and it carries no date.</li>
 <li>Board implied value = gross implied × odds (expected value), and the board ranks by it;
