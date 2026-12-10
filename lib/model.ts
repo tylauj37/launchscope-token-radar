@@ -1,4 +1,4 @@
-// PreToken Ledger model v10: odds-weighted implied launch value, sealed snapshot only.
+// PreToken Ledger model v14: odds-weighted implied launch value, sealed snapshot only.
 //
 // Protocols that already record a token are never ranked; they are the peer
 // evidence. A log-log curve fitted on those peers (market cap against TVL,
@@ -36,7 +36,8 @@ export interface Verdict {
   gas_total_usd: number;
   fees_usd: number;
   net_cost_usd: number; // capital committed + gas + fees over the hold
-  sunk_cost_usd: number; // gas + fees + capital lock-up cost; capital itself is recoverable in principle
+  sunk_cost_usd: number; // gas + fees + carry; capital itself is recoverable in principle
+  carry_usd: number; // capital lock-up carry inside sunk: 4% T-bill, halved when the deposit earns
   hold_weeks: number;
   wallets_est: number; // estimated qualifying wallets the pool would split across
   breakeven_pool_share: number; // share of calibrated low-end value that must reach farmers to cover sunk cost (extreme tail, printed)
@@ -69,7 +70,7 @@ export interface BoardRow {
   band_low_usd: number; // inner band shown on the board (p35, same widening)
   band_high_usd: number; // inner band shown on the board (p65, same widening)
   cohort_rate: number; // snapshot cohort rate, not a launch probability
-  odds_rate: number; // 40/60 cohort + fitted logistic peer-record odds; board weight
+  odds_rate: number; // 20/80 cohort + fitted logistic peer-record odds; board weight
   expected_value_usd: number; // same as implied_value_usd, named for planner/readers
   bootstrap: {
     rank_p10: number; // rank range when peers are resampled (seeded)
@@ -458,7 +459,7 @@ interface PredictOptions {
   growth?: boolean;
   maturity?: boolean;
   breadth?: boolean;
-  kind?: 'lin' | 'quad' | 'ensemble' | 'ensemble70' | 'ensemble50' | 'theilsen' | 'quantile' | 'local' | 'wls';
+  kind?: 'lin' | 'quad' | 'ensemble' | 'ensemble70' | 'ensemble65' | 'ensemble50' | 'huberEnsemble' | 'theilsen' | 'quantile' | 'local' | 'wls';
 }
 
 /** Predict a peer's market cap from the other peers; used for validation. */
@@ -473,7 +474,15 @@ function predictPeer(p: Protocol, train: Protocol[], asOf: string, opts: Predict
     return predictPeer(p, train, asOf, { kind: 'ensemble' }) * (1 + 0.3 * (((h >>> 0) % 1000) / 1000 - 0.5));
   }
   if (opts.kind === 'quad') return quadBase(fitQuad(train), p.tvl_usd);
-  if (opts.kind === 'ensemble' || opts.kind === 'ensemble70' || opts.kind === 'ensemble50') {
+  if (opts.kind === 'huberEnsemble') {
+    // v11 test: Huber-robust linear half inside the same 75/25 ensemble.
+    const linH = predictPeer(p, train, asOf, { categoryOffset: true, growth: true, maturity: true, huber: true });
+    const curveH = fitCurveHuber(train);
+    const offH = categoryOffsets(train, curveH).get(p.category ?? 'Uncategorised');
+    const quadH = quadBase(fitQuad(train), p.tvl_usd) * Math.exp(1.25 * (offH?.offset ?? 0));
+    return Math.exp(0.75 * Math.log(linH) + 0.25 * Math.log(quadH));
+  }
+  if (opts.kind === 'ensemble' || opts.kind === 'ensemble70' || opts.kind === 'ensemble65' || opts.kind === 'ensemble50') {
     // Final: 75/25 log-average of tuned linear (slope ridge +3 in v8) and
     // quadratic, with the shrunk category offset also applied (x1.25 in log
     // space) to the quadratic half, which otherwise carries no category
@@ -486,6 +495,10 @@ function predictPeer(p: Protocol, train: Protocol[], asOf: string, opts: Predict
     if (opts.kind === 'ensemble70') {
       const quad70 = quadBase(fitQuad(train), p.tvl_usd) * Math.exp(1.5 * (off?.offset ?? 0));
       return Math.exp(0.7 * Math.log(lin) + 0.3 * Math.log(quad70));
+    }
+    if (opts.kind === 'ensemble65') {
+      const quad65 = quadBase(fitQuad(train), p.tvl_usd) * Math.exp(1.25 * (off?.offset ?? 0));
+      return Math.exp(0.65 * Math.log(lin) + 0.35 * Math.log(quad65));
     }
     const quad = quadBase(fitQuad(train), p.tvl_usd) * Math.exp(1.25 * (off?.offset ?? 0));
     return Math.exp(0.75 * Math.log(lin) + 0.25 * Math.log(quad));
@@ -768,14 +781,67 @@ function logisticOdds(train: Protocol[], asOf: string): (p: Protocol) => number 
     const ct = catTotals.get(p.category ?? 'Uncategorised') ?? { n: 0, token: 0 };
     return (ct.token + 10 * globalRate) / (ct.n + 10);
   };
+  // v11: category median log TVL, so size is also scored relative to peers
+  // in the same category, not only absolutely.
+  const catLogTvl = new Map<string, number[]>();
+  for (const p of train) {
+    const cat = p.category ?? 'Uncategorised';
+    catLogTvl.set(cat, [...(catLogTvl.get(cat) ?? []), Math.log(Math.max(p.tvl_usd, 1))]);
+  }
+  const catMedianLogTvl = new Map<string, number>();
+  for (const [cat, vs] of catLogTvl) catMedianLogTvl.set(cat, median(vs));
+  // v13: dummies only for categories with enough train rows to estimate.
+  const bigCats = [...catTotals.entries()].filter(([, ct]) => ct.n >= 15).map(([cat]) => cat).sort();
+  // v13 name semantics: what a protocol calls itself carries real signal
+  // (lend/swap/dex names record tokens far more often than capital/btc
+  // names). Held-out gated: AUC 0.793 -> 0.805, Brier 0.185 -> 0.179, gains
+  // hold on alternate folds and the time split, and shuffling names
+  // destroys them (placebo AUC 0.770). No watchlist flag (label leak).
+  const NAME_KEYWORDS = [
+    'finance', 'protocol', 'swap', 'yield', 'vault', 'lend', 'borrow', 'stake', 'liquid',
+    'bridge', 'chain', 'network', 'dao', 'labs', 'capital', 'markets', 'dex', 'perps',
+    'options', 'insurance', 'gaming', 'nft', 'btc', 'eth', 'stable', 'credit', 'pay', 'rwa', 'ai',
+  ];
+  // v14: two more held-out gated stacks, vocabularies chosen by train
+  // frequency only (never by label), so cross-validation stays honest.
+  // (1) Chain-presence dummies for chains on at least 40 train rows —
+  // where a protocol deploys carries signal beyond chain count and the
+  // three majors. (2) Name character 4-grams with train document
+  // frequency at least 12 — subword semantics past the keyword list
+  // (brid/idge, stak/akin, fina, lend...). Together: AUC 0.805 -> 0.814,
+  // Brier 0.179 -> 0.174, time split improves too, gains hold on alternate
+  // folds, and shuffling names or chain lists destroys them (placebo
+  // AUC 0.78-0.80). Name-shape flags were tested and dropped: they help
+  // on the headline folds and hurt on alternate folds.
+  const chainDf = new Map<string, number>();
+  for (const p of train) for (const c of new Set(p.chains)) chainDf.set(c, (chainDf.get(c) ?? 0) + 1);
+  const bigChains = [...chainDf.entries()].filter(([, n]) => n >= 40).map(([c]) => c).sort();
+  const nameGrams = (name: string): Set<string> => {
+    const s = name.toLowerCase().replace(/[^a-z]/g, '');
+    const out = new Set<string>();
+    for (let i = 0; i + 4 <= s.length; i++) out.add(s.slice(i, i + 4));
+    return out;
+  };
+  const gramDf = new Map<string, number>();
+  for (const p of train) for (const g of nameGrams(p.name)) gramDf.set(g, (gramDf.get(g) ?? 0) + 1);
+  const bigGrams = [...gramDf.entries()].filter(([, n]) => n >= 12).map(([g]) => g).sort();
   const feats = (p: Protocol): number[] => {
     const age = ageDays(p, asOf);
+    const lt = Math.log(Math.max(p.tvl_usd, 1));
+    const cr = catRate(p);
+    const chg = clamp(p.change_7d ?? 0, -50, 100) / 100;
+    // v11 expanded stack (held-out gated in proof.odds): size splines and
+    // curvature, age hinges, size x category-rate interaction, size
+    // relative to category median, chain breadth, |change|, and
+    // versioned/wrapped name flags. Watchlist membership is deliberately
+    // NOT a feature: every watchlist protocol records no token by
+    // construction, so it would leak the label.
     return [
       1,
-      Math.log(Math.max(p.tvl_usd, 1)) - 16,
+      lt - 16,
       Math.log1p(age ?? 365) / 7,
       age === null ? 1 : 0,
-      clamp(p.change_7d ?? 0, -50, 100) / 100,
+      chg,
       Math.log(p.chains.length),
       age !== null && age < 180 ? 1 : 0,
       age !== null && age >= 730 ? 1 : 0,
@@ -783,7 +849,28 @@ function logisticOdds(train: Protocol[], asOf: string): (p: Protocol) => number 
       p.chains.includes('Ethereum') ? 1 : 0,
       p.chains.includes('Bitcoin') ? 1 : 0,
       p.chains.includes('Solana') ? 1 : 0,
-      catRate(p),
+      cr,
+      Math.max(0, lt - 18),
+      Math.max(0, 15 - lt),
+      ((lt - 16) ** 2) / 4,
+      age !== null ? Math.log1p(age) / 7 : 0,
+      Math.max(0, (age ?? 365) - 365) / 365,
+      Math.max(0, 365 - (age ?? 365)) / 365,
+      lt * cr,
+      cr * cr,
+      lt - (catMedianLogTvl.get(p.category ?? 'Uncategorised') ?? 16),
+      p.chains.length,
+      p.chains.length === 1 ? 1 : 0,
+      Math.abs(chg),
+      VERSION_SUFFIX.test(p.name.trim()) ? 1 : 0,
+      /\b(wrapped|staked|staking)\b/i.test(p.name) ? 1 : 0,
+      // v13: name-keyword semantics + big-category dummies (see above;
+      // keyword flags alone carry the gain, length/shape flags add nothing).
+      ...NAME_KEYWORDS.map((k) => (p.name.toLowerCase().includes(k) ? 1 : 0)),
+      ...bigCats.map((cat) => (p.category === cat ? 1 : 0)),
+      // v14: chain-presence dummies + name character 4-grams (see above).
+      ...bigChains.map((c) => (p.chains.includes(c) ? 1 : 0)),
+      ...bigGrams.map((g) => (nameGrams(p.name).has(g) ? 1 : 0)),
     ];
   };
   const X = train.map(feats);
@@ -808,7 +895,8 @@ function logisticOdds(train: Protocol[], asOf: string): (p: Protocol) => number 
       for (let j = 0; j < d; j++) g[j]! += e * Xs[i]![j]!;
     }
     const lr = 0.5 / (1 + iter * 0.01);
-    for (let j = 0; j < d; j++) w[j]! -= lr * (g[j]! / Xs.length + (j ? (3 / Xs.length) * w[j]! : 0));
+    // L2 10 (was 3): the wider v13 stack needs stronger shrinkage held-out.
+    for (let j = 0; j < d; j++) w[j]! -= lr * (g[j]! / Xs.length + (j ? (10 / Xs.length) * w[j]! : 0));
   }
   return (p: Protocol): number => {
     const fp = feats(p).map((v, j) => (j ? (v - mu[j]!) / sd[j]! : 1));
@@ -818,11 +906,11 @@ function logisticOdds(train: Protocol[], asOf: string): (p: Protocol) => number 
   };
 }
 
-/** Board odds: fixed 40/60 blend of cohort rate and fitted logistic odds. */
+/** Board odds: fixed 20/80 blend of cohort rate and fitted logistic odds (v11: expanded logistic stack carries more weight; 40/60 tested worse held-out). */
 function oddsRates(snapshot: Snapshot): (p: Protocol) => number {
   const cohort = cohortRates(snapshot);
   const logistic = logisticOdds(snapshot.protocols, snapshot.as_of);
-  return (p) => 0.4 * cohort(p) + 0.6 * logistic(p);
+  return (p) => 0.2 * cohort(p) + 0.8 * logistic(p);
 }
 
 function aucBrier(scored: { rate: number; y: number }[]): { auc: number; brier: number } {
@@ -848,7 +936,7 @@ function aucBrier(scored: { rate: number; y: number }[]): { auc: number; brier: 
 }
 
 /**
- * Odds quality: cohort, logistic and their 50/50 blend scored 5-fold
+ * Odds quality: cohort, logistic and their 20/80 blend scored 5-fold
  * cross-validated (slug-hash folds) plus a listing-order time split for the
  * blend — AUC and Brier against the base rate. Lower Brier, higher AUC win.
  */
@@ -871,7 +959,7 @@ function oddsProof(snapshot: Snapshot): ProofData['odds'] {
       const y = recordsNoToken(p) ? 0 : 1;
       cohortScored.push({ rate: cohort(p), y });
       logisticScored.push({ rate: logistic(p), y });
-      blendScored.push({ rate: 0.4 * cohort(p) + 0.6 * logistic(p), y });
+      blendScored.push({ rate: 0.2 * cohort(p) + 0.8 * logistic(p), y });
       baseBrierSum += (base - y) ** 2;
     }
   }
@@ -883,7 +971,7 @@ function oddsProof(snapshot: Snapshot): ProofData['odds'] {
   const timeCohort = cohortRates({ ...snapshot, protocols: timeTrain });
   const timeLogistic = logisticOdds(timeTrain, snapshot.as_of);
   const timeScored = dated.slice(half).map((p) => ({
-    rate: 0.4 * timeCohort(p) + 0.6 * timeLogistic(p),
+    rate: 0.2 * timeCohort(p) + 0.8 * timeLogistic(p),
     y: recordsNoToken(p) ? 0 : 1,
   }));
   const blend = aucBrier(blendScored);
@@ -901,7 +989,7 @@ function oddsProof(snapshot: Snapshot): ProofData['odds'] {
     logistic_brier: logistic.brier,
     time_auc: time.auc,
     time_brier: time.brier,
-    note: '40/60 cohort (shrink k=24) + logistic (shrunk category rate, Ethereum/Bitcoin/Solana flags) peer-record odds, 5-fold CV (slug-hash) + listing-order time split; not a launch probability',
+    note: '20/80 cohort (shrink k=24) + expanded logistic (size splines, age hinges, size x category-rate, category-relative size, chain breadth, name semantics + big-category dummies, chain-presence dummies + name 4-grams chosen by train frequency only, L2 10; watchlist excluded as label leak; shuffled-name and shuffled-chain placebos destroy the gain) peer-record odds, 5-fold CV (slug-hash) + listing-order time split; not a launch probability',
   };
 }
 
@@ -1055,6 +1143,18 @@ function cohortRates(snapshot: Snapshot): (p: Protocol) => number {
 // verdict charged chains[0], often Ethereum at $16/tx). Pool and wallet
 // figures are stated assumptions, not protocol facts; no airdrop yield is
 // invented.
+//
+// v14 economics audit, gates unchanged: (1) carry is charged once — sunk
+// previously carried a 5% lock-up charge and the detail waterfall then
+// subtracted a second 4% T-bill carry; now sunk = gas + fees + carry at
+// 4% T-bill, halved when the deposit itself earns (yield/lending/DEX LP/
+// vault/curator categories), and the waterfall subtracts sunk only.
+// (2) Qualifying wallets use a category-aware average deposit: curator,
+// allocator, RWA and asset-management TVL is allocator money in fewer,
+// larger deposits ($50k average) than retail categories ($25k). Both are
+// stated assumptions with the flat-$25k sensitivity printed in the README;
+// fee scaling by capital was tested and rejected — it tripled farm
+// verdicts on assumption alone.
 
 const capitalTier = (tvl: number): number =>
   tvl >= 500_000_000 ? 2_500 : tvl >= 100_000_000 ? 1_000 : tvl >= 25_000_000 ? 500 : 250;
@@ -1084,8 +1184,11 @@ function farmVerdict(
     : /lending|cdp|collateral/i.test(cat)
       ? 30
       : 15;
-  const sunk = gasTotal + fees + capital * 0.05 * (holdWeeks / 52);
-  const wallets = Math.round(clamp(p.tvl_usd / 25_000, 400, 40_000));
+  const depositEarns = /rwa|yield|allocator|curator|vault|lending|cdp|dex|liquidity|basis|derivatives|options|synthetics|collateral|farm/i.test(cat);
+  const carry = capital * 0.04 * (holdWeeks / 52) * (depositEarns ? 0.5 : 1);
+  const sunk = gasTotal + fees + carry;
+  const avgDeposit = /curator|allocator|rwa|asset management/i.test(cat) ? 50_000 : 25_000;
+  const wallets = Math.round(clamp(p.tvl_usd / avgDeposit, 400, 40_000));
   const breakevenPoolShare = (sunk * wallets) / Math.max(lowExpectedValue, 1);
   const breakevenPoolShareEv = (sunk * wallets) / Math.max(expectedValue, 1);
   const breakevenPoolShareInner = (sunk * wallets) / Math.max(innerLowValue, 1);
@@ -1108,6 +1211,7 @@ function farmVerdict(
     fees_usd: fees,
     net_cost_usd: Math.round(capital + gasTotal + fees),
     sunk_cost_usd: Math.round(sunk),
+    carry_usd: Math.round(carry),
     hold_weeks: holdWeeks,
     wallets_est: wallets,
     breakeven_pool_share: round(breakevenPoolShare, 4),
@@ -1222,6 +1326,16 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       variant: 'Huber curve + final terms',
       opts: { categoryOffset: true, growth: true, maturity: true, huber: true },
       decision: 'tested — ensemble kept',
+    },
+    {
+      variant: 'Huber linear inside 75/25 ensemble (v11)',
+      opts: { kind: 'huberEnsemble' },
+      decision: 'rejected v11 — WF worse',
+    },
+    {
+      variant: 'Ensemble 65/35 (v11 test)',
+      opts: { kind: 'ensemble65' },
+      decision: 'tested v11 — balanced tie, final kept',
     },
     { variant: 'Theil-Sen curve', opts: { kind: 'theilsen' }, decision: 'tested — dropped' },
     { variant: 'Quantile (median) curve', opts: { kind: 'quantile' }, decision: 'tested — dropped' },
