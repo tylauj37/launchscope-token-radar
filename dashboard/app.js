@@ -156,7 +156,7 @@ $('csv').addEventListener('click', function () {
   var head = 'rank,slug,name,category,tvl_usd,odds_rate,cohort_rate,gross_implied_usd,implied_expected_usd,band_low_usd,band_high_usd,implied_low_usd,implied_high_usd,verdict,net_cost_usd,sunk_cost_usd';
   var lines = data.rows.map(function (r) {
     return [r.rank, r.slug, '"' + r.name.replace(/"/g, '""') + '"', '"' + (r.category || '') + '"',
-      r.tvl_usd, r.odds_rate, r.odds_rate, r.gross_implied_value_usd, r.implied_value_usd, r.band_low_usd,
+      r.tvl_usd, r.odds_rate, r.cohort_rate, r.gross_implied_value_usd, r.implied_value_usd, r.band_low_usd,
       r.band_high_usd, r.implied_low_usd, r.implied_high_usd, r.verdict.label,
       r.verdict.net_cost_usd, r.verdict.sunk_cost_usd].join(',');
   });
@@ -405,16 +405,17 @@ function renderModel() {
         '<td class="num">×' + v.wf_1step_miss.toFixed(2) + '</td>' +
         '<td>' + esc(v.decision) + '</td></tr>';
     }).join('') + '</tbody></table>' +
-    '<p class="note">Ranges: board inner band p35–p65, multipliers ×' +
+    '<p class="note">Ranges are category-studentized (noisy categories wider, quiet ones narrower): ' +
+    'board inner band p35–p65, median multipliers ×' +
     data.range.inner_low_multiplier.toFixed(2) + ' to ×' + data.range.inner_high_multiplier.toFixed(2) +
     ', containing ' + data.range.inner_coverage_pct.toFixed(0) + '% of held-out peers (nominal ' +
     data.range.inner_nominal_pct + '%); calibrated range p20–p80 widened ×' +
-    data.range.calibration_factor.toFixed(1) + ' in log space, multipliers ×' +
+    data.range.calibration_factor.toFixed(2) + ' in log space, median multipliers ×' +
     data.range.low_multiplier.toFixed(3) + ' to ×' + data.range.high_multiplier.toFixed(2) +
     ', containing ' + data.range.coverage_pct.toFixed(0) + '% (nominal ' + data.range.nominal_pct + '%).</p>';
   var vc = data.verdict_counts;
   $('verdictSummary').innerHTML = '<div class="breakdown">' +
-    '<div><span>' + verdictBadge('farm') + ' break-even ≤1.5% of EV and ≤15% of low end</span><b>' + vc.farm + ' rows</b></div>' +
+    '<div><span>' + verdictBadge('farm') + ' break-even ≤1.5% of EV and ≤3% of inner-band downside (5% pool pays ≥3.3× sunk at EV, ≥1.7× at downside)</span><b>' + vc.farm + ' rows</b></div>' +
     '<div><span>' + verdictBadge('thin') + ' break-even ≤4% of EV, farm gate failed</span><b>' + vc.thin + ' rows</b></div>' +
     '<div><span>' + verdictBadge('skip') + ' break-even &gt; 4% of EV</span><b>' + vc.skip + ' rows</b></div></div>';
   $('catTable').innerHTML = data.categories.map(function (c) {
@@ -460,7 +461,7 @@ function renderModel() {
     $('scatterNote').innerHTML = '<span class="dot peer"></span> ' + data.scatter.peers.length +
       ' traded peers (market cap) · <span class="dot ranked"></span> ' + data.scatter.ranked.length +
       ' ranked (gross implied) · line is the fitted curve (slope ' + b.toFixed(2) +
-      '), shaded band is the calibrated p20–p80 range (×' + data.range.low_multiplier.toFixed(2) +
+      '), shaded band is the median calibrated p20–p80 range (×' + data.range.low_multiplier.toFixed(2) +
       ' to ×' + data.range.high_multiplier.toFixed(1) + ', ' + data.range.coverage_pct.toFixed(0) +
       '% held-out coverage). ' + (function () {
         var pts = data.scatter.peers.map(function (q) { return [q[0] * Math.LN10, q[1] * Math.LN10]; });
@@ -469,7 +470,7 @@ function renderModel() {
         mx /= pts.length; my /= pts.length;
         var sxy = 0, sxx = 0;
         pts.forEach(function (q) { sxy += (q[0] - mx) * (q[1] - my); sxx += (q[0] - mx) * (q[0] - mx); });
-        var slope = sxy / (sxx + 1), intercept = my - slope * mx;
+        var slope = sxy / (sxx + 3), intercept = my - slope * mx;
         var ok = Math.abs(slope - data.curve.slope) < 0.01 && Math.abs(intercept - data.curve.intercept) < 0.15;
         return 'Browser refit from these ' + pts.length + ' peer points: slope ' + slope.toFixed(3) +
           ' vs board ' + data.curve.slope.toFixed(3) + ' — ' + (ok ? 'PASS' : 'check') + '.';
@@ -486,7 +487,7 @@ function renderModel() {
   $('proofStrip').innerHTML =
     '<span class="strip-label">Proof</span>' +
     '<span class="chip">blind 80% coverage <b>' + blind.coverage_before_pct.toFixed(1) + '% → ' +
-    blind.coverage_pct.toFixed(1) + '%</b> after ×' + blind.calibration_factor.toFixed(1) +
+    blind.coverage_pct.toFixed(1) + '%</b> after ×' + blind.calibration_factor.toFixed(2) +
     ' calibration on ' + blind.test_peers + ' later-listed peers</span>' +
     '<span class="chip">bootstrap ' + proof.bootstrap.resamples + ' resamples · median rank width <b>' +
     proof.bootstrap.median_rank_width + '</b></span>' +
@@ -505,7 +506,7 @@ function renderModel() {
     blind.coverage_before_pct.toFixed(1) + '%</b></div>' +
     '<div><span>Rolling-origin widening factor (nested coverage ' +
     blind.nested_coverage_pct.toFixed(1) + '% inside calibration half)</span><b>×' +
-    blind.calibration_factor.toFixed(1) + ' in log space</b></div>' +
+    blind.calibration_factor.toFixed(2) + ' in log space, category-studentized</b></div>' +
     '<div><span>Calibrated interval, measured blind coverage</span><b>' +
     blind.coverage_pct.toFixed(1) + '%</b></div>' +
     '<div><span>Blind median |log error| (later-listed peers)</span><b>' +
@@ -559,7 +560,7 @@ function openDetail(slug) {
       '<div><span>Maturity tilt (age ' + age(r.age_days) + ')</span><b>× ' + m.maturity_factor.toFixed(3) + '</b></div>' +
       '<div><span>Gross implied (peer-priced, before odds)</span><b>' + money(r.gross_implied_value_usd) + '</b></div>' +
       '<div><span>Cohort rate (same age band &amp; category already record a token)</span><b>' + Math.round(r.cohort_rate * 100) + '%</b></div>' +
-      '<div><span>Peer-record odds (50/50 cohort + fitted logistic blend)</span><b>' + Math.round(r.odds_rate * 100) + '%</b></div>' +
+      '<div><span>Peer-record odds (40/60 cohort + fitted logistic blend)</span><b>' + Math.round(r.odds_rate * 100) + '%</b></div>' +
       '<div><span>Board implied = gross × odds (expected value)</span><b>' + money(r.implied_value_usd) + '</b></div>' +
       '<div><span>Breakdown recomputes to board value</span><b class="' + (recomputeOk ? 'up' : 'down') + '">' +
         money(Math.round(recomputed)) + ' ' + (recomputeOk ? 'PASS' : 'FAIL') + '</b></div>' +
@@ -579,14 +580,15 @@ function openDetail(slug) {
           return flags.length ? flags.join(' · ') : 'none';
         })()) + '</b></div>' +
     '</div>' +
-    '<h3>Farm verdict — two gates (EV ' + money(r.implied_value_usd) + ', low end ' + money(r.implied_low_usd) + ')</h3>' +
+    '<h3>Farm verdict — two gates (EV ' + money(r.implied_value_usd) + ', inner downside ' + money(r.band_low_usd) + ')</h3>' +
     '<div class="verdictbox ' + v.label + '">' + verdictBadge(v.label) +
     '<span>break-even pool ' + (v.breakeven_pool_share_ev * 100).toFixed(1) + '% of EV · ' +
-    (v.breakeven_pool_share * 100).toFixed(0) + '% of low end (guardrail)</span></div>' +
+    (v.breakeven_pool_share_inner * 100).toFixed(1) + '% of inner downside (guardrail) · ' +
+    (v.breakeven_pool_share * 100).toFixed(0) + '% of extreme low end</span></div>' +
     '<div class="breakdown">' +
       '<div><span>Capital committed / minimum viable</span><b>$' + v.capital_usd.toLocaleString('en-US') +
         ' / $' + v.min_viable_capital_usd.toLocaleString('en-US') + '</b></div>' +
-      '<div><span>Gas + fees over ' + v.hold_weeks + '-week hold</span><b>$' + v.gas_total_usd +
+      '<div><span>Gas (cheapest chain: ' + esc(v.gas_chain) + ') + fees over ' + v.hold_weeks + '-week hold</span><b>$' + v.gas_total_usd +
         ' + $' + v.fees_usd + '</b></div>' +
       '<div><span>Net cost (capital + gas + fees) / sunk cost</span><b>$' +
         v.net_cost_usd.toLocaleString('en-US') + ' / $' + v.sunk_cost_usd.toLocaleString('en-US') + '</b></div>' +
@@ -615,9 +617,11 @@ function openDetail(slug) {
       '<div><span>EV per sunk $ / per weekly hour</span><b>' +
         Math.round(r.implied_value_usd / Math.max(v.sunk_cost_usd, 1)).toLocaleString('en-US') + '× / ' +
         money(Math.round(r.implied_value_usd / Math.max(v.weekly_hours, 0.01))) + '</b></div>' +
-      '<div><span>Per-wallet reward if pool is 5% of EV / of low end</span><b>$' +
+      '<div><span>Per-wallet reward if pool is 5% of EV / inner downside / extreme low</span><b>$' +
         v.reward_at_5pct_pool_ev_usd.toLocaleString('en-US') + ' / $' +
-        v.reward_at_5pct_pool_usd.toLocaleString('en-US') + '</b></div>' +
+        v.reward_at_5pct_pool_inner_usd.toLocaleString('en-US') + ' / $' +
+        v.reward_at_5pct_pool_usd.toLocaleString('en-US') + ' vs sunk $' +
+        v.sunk_cost_usd.toLocaleString('en-US') + '</b></div>' +
     (peers.length
       ? '<h3>Peer evidence in this category</h3><div class="breakdown">' + peers.map(function (p) {
           return '<div><span>' + esc(p.name) + ' · already trades</span><b>' + p.ratio.toFixed(3) +

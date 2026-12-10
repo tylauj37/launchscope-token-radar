@@ -78,9 +78,9 @@
 </div>
 <p class="foot">“Records no token” is what the sealed snapshot says — not proof a token does not exist.
 Board value = ensemble gross × peer-record odds (expected value), ranked by it; gross shown beside it.
-Odds = 50/50 cohort rate + fitted logistic peer-record model — not a launch
+Odds = 40/60 cohort rate + fitted logistic peer-record model — not a launch
 probability or date. Dual bands: board inner p35–p65; calibrated p20–p80 range in detail.
-Verdicts: two gates, EV share with low-end guardrail.</p>
+Verdicts: two gates, EV share with inner-band downside guardrail; gas costed on the cheapest chain.</p>
 </section>
 <section id="plannerView" hidden>
 <div class="cards">
@@ -161,16 +161,17 @@ from the snapshot; before/after coverage is reported as measured.</p>
 <h2>The formula</h2>
 <p class="formula" id="formula"></p>
 <ul>
-<li><strong>Ensemble curve</strong> — 50/50 log-average of a tuned linear log-log fit
-(slope ≈0.52) and a quadratic curve; tournament winner on LOO + both walk-forwards.
+<li><strong>Ensemble curve</strong> — 75/25 log-average of a tuned linear log-log fit
+(slope ≈0.52, slope ridge) and a quadratic curve with the category offset applied;
+tournament winner on balanced LOO + both walk-forwards (70/30 tested, worse).
 The page refits the linear curve from the scatter points above and checks it against the board.</li>
 <li><strong>Category offset</strong> — category peers' median residual, shrunk hard toward
 zero (weight n/(n+36)); peer count disclosed per detail view.</li>
 <li><strong>Growth / maturity tilts</strong> — deliberately small: larger terms fail the
 held-out tests below; chain breadth was tested and dropped.</li>
 <li><strong>Ranges</strong> — board shows the inner p35–p65 band; detail shows the calibrated
-p20–p80 range. Both come from held-out residuals widened by the blind-test calibration factor,
-and both carry their measured coverage.</li>
+p20–p80 range. Both are category-studentized (a category's held-out residual scale widens or
+narrows its rows), widened by the blind-test calibration factor, and carry measured coverage.</li>
 <li><strong>Board value</strong> — gross implied × peer-record odds (expected value); gross is always shown beside it.</li>
 </ul>
 </article>
@@ -181,18 +182,22 @@ and both carry their measured coverage.</li>
 <li>Net cost = capital committed + gas + fees over the hold; sunk cost excludes the recoverable capital.</li>
 <li>Break-even pool share = the share of value that must reach qualifying wallets
 (estimated count) for one wallet to cover sunk cost, measured against expected value and
-against the calibrated low end as a downside guardrail. Both shares print per row.</li>
-<li><strong>Farm</strong> if break-even needs ≤1.5% of expected value <em>and</em> ≤15% of the
-low end; <strong>thin</strong> if ≤4% of expected value but a farm gate fails; <strong>skip</strong> beyond.
+against the inner-band (p35) downside as a guardrail; the extreme-low share prints too.
+Gas is costed on the cheapest chain the plan farms, named per row.</li>
+<li><strong>Farm</strong> if break-even needs ≤1.5% of expected value <em>and</em> ≤3% of the
+inner-band downside — i.e. a 5% pool pays ≥3.3× sunk cost at expected value and ≥1.7× at the
+downside (median inner multiplier ×0.37, so the guardrail is ≈1.1% of EV, the same median
+strictness as the old 15%-of-extreme-low gate without its category-noise swing);
+<strong>thin</strong> if ≤4% of expected value but a farm gate fails; <strong>skip</strong> beyond.
 Pool and wallet figures are stated assumptions; no airdrop yield is invented.</li>
 </ul>
 </article>
 <article class="card">
 <h2>Peer-record odds and board value</h2>
 <ul>
-<li>For each row: a fixed 50/50 blend of the cohort rate (same age band and category already
+<li>For each row: a fixed 40/60 blend of the cohort rate (same age band and category already
 recording a token, shrunk for thin cells) and fitted logistic odds (log TVL, age, 7d change,
-chains, category), scored 5-fold CV on the cover.</li>
+chains, shrunk category token-rate, Ethereum/Bitcoin/Solana flags), scored 5-fold CV on the cover.</li>
 <li>It describes this snapshot's peer record. It is <strong>not</strong> a probability that a protocol
 launches, and it carries no date.</li>
 <li>Board implied value = gross implied × odds (expected value), and the board ranks by it;
